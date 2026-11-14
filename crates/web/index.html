@@ -45,8 +45,8 @@
       console.error(error);
       document.body.innerHTML =
         '<pre id="fatal">启动失败：' + error +
-        '\n\n这个演示使用 wgpu，需要支持 WebGPU 的浏览器' +
-        '（Chrome/Edge 113+，或启用了 WebGPU 的 Firefox/Safari）。' +
+        '\n\n这个演示使用 wgpu，会优先尝试 WebGPU，不可用时回退到 WebGL2。' +
+        '请使用支持 WebGPU 或 WebGL2 的现代浏览器；WebGPU 额外要求 HTTPS 或 localhost。' +
         '\n请通过 HTTP 服务器打开页面，而不是直接双击 index.html。</pre>';
     });
   </script>
