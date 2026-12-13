@@ -5,8 +5,8 @@ use eframe::egui;
 use eframe::egui_wgpu;
 use fem_import::{DropAxis, ImportReport, StlImportOptions, load_stl_bytes};
 use fem_solver::{
-    BoundaryConditions, Material, MaterialAssignment, MaterialExt, MaterialId, Mesh, Model, NodeId,
-    PlaneModel, SolveResult, solve,
+    BoundaryConditions, Material, MaterialExt, MaterialId, Mesh, Model, NodeId, PlaneModel,
+    Section, SectionAssignment, SectionExt, SectionId, SolveResult, solve,
 };
 use fem_types::format::{self, File as ProjectFile, Results};
 
@@ -22,11 +22,11 @@ fn plane_model_label(model: PlaneModel) -> &'static str {
     }
 }
 
-fn material_assignment_label(assignment: &MaterialAssignment) -> String {
+fn section_assignment_label(assignment: &SectionAssignment) -> String {
     match assignment {
-        MaterialAssignment::Uniform(material) => format!("均一（材料 #{}）", material.0),
-        MaterialAssignment::PerElement(materials) => {
-            format!("逐单元（{} 个单元）", materials.len())
+        SectionAssignment::Uniform(section) => format!("均一（截面 #{}）", section.0),
+        SectionAssignment::PerElement(sections) => {
+            format!("逐单元（{} 个单元）", sections.len())
         }
     }
 }
@@ -41,7 +41,9 @@ pub struct FemApp {
     plane_model: PlaneModel,
     materials: Vec<Material>,
     material_index: usize,
-    element_materials: MaterialAssignment,
+    sections: Vec<Section>,
+    section_index: usize,
+    element_sections: SectionAssignment,
     bc: BoundaryConditions,
     result: Option<SolveResult>,
     selection: BTreeSet<NodeId>,
@@ -83,7 +85,9 @@ impl FemApp {
             plane_model: PlaneModel::PlaneStress,
             materials: vec![Material::default()],
             material_index: 0,
-            element_materials: MaterialAssignment::Uniform(MaterialId(0)),
+            sections: vec![Section::default()],
+            section_index: 0,
+            element_sections: SectionAssignment::Uniform(SectionId(0)),
             bc: BoundaryConditions::default(),
             result: None,
             selection: BTreeSet::new(),
@@ -236,7 +240,9 @@ impl FemApp {
                 self.mesh = Some(mesh);
                 self.report = Some(report);
                 self.ensure_material_library();
-                self.element_materials = MaterialAssignment::Uniform(MaterialId(0));
+                self.sections = vec![Section::default()];
+                self.section_index = 0;
+                self.element_sections = SectionAssignment::Uniform(SectionId(0));
                 self.bc = BoundaryConditions::default();
                 self.result = None;
                 self.selection.clear();
@@ -345,13 +351,16 @@ impl FemApp {
             mesh,
             plane_model,
             materials,
-            element_materials,
+            sections,
+            element_sections,
         } = model;
         self.mesh = Some(mesh);
         self.plane_model = plane_model;
         self.materials = materials;
         self.material_index = 0;
-        self.element_materials = element_materials;
+        self.sections = sections;
+        self.section_index = 0;
+        self.element_sections = element_sections;
         self.bc = bc;
         self.result = result;
         self.report = None;
@@ -381,7 +390,8 @@ impl FemApp {
             mesh,
             plane_model: self.plane_model,
             materials: self.materials.clone(),
-            element_materials: self.element_materials.clone(),
+            sections: self.sections.clone(),
+            element_sections: self.element_sections.clone(),
         })
     }
 
@@ -390,6 +400,10 @@ impl FemApp {
             self.materials.push(Material::default());
         }
         self.material_index = self.material_index.min(self.materials.len() - 1);
+        if self.sections.is_empty() {
+            self.sections.push(Section::default());
+        }
+        self.section_index = self.section_index.min(self.sections.len() - 1);
     }
 
     fn deformation_scale_for(mesh: &Mesh, result: &SolveResult) -> f64 {
@@ -655,14 +669,14 @@ impl FemApp {
             });
         }
         ui.small(format!(
-            "材料库 {} 个；单元分配：{}",
+            "材料库 {} 个；截面 {} 个；单元分配：{}",
             self.materials.len(),
-            material_assignment_label(&self.element_materials)
+            self.sections.len(),
+            section_assignment_label(&self.element_sections)
         ));
 
-        let plane_model = self.plane_model;
-        let material_index = self.material_index.min(self.materials.len() - 1);
         let mut material_changed = false;
+        let material_index = self.material_index.min(self.materials.len() - 1);
         {
             let material = &mut self.materials[material_index];
             if let Some(isotropic) = material.isotropic_material_mut() {
@@ -676,15 +690,6 @@ impl FemApp {
                     ui.label("ν");
                     material_changed |= ui
                         .add(egui::DragValue::new(&mut isotropic.poisson_ratio).speed(0.005))
-                        .changed();
-                });
-                ui.horizontal(|ui| {
-                    ui.label("厚度");
-                    material_changed |= ui
-                        .add_enabled(
-                            plane_model == PlaneModel::PlaneStress,
-                            egui::DragValue::new(&mut isotropic.thickness).speed(0.1),
-                        )
                         .changed();
                 });
             }
@@ -708,11 +713,63 @@ impl FemApp {
         }
         ui.small("平面应力 / 平面应变是全局分析设置。");
         if self.plane_model == PlaneModel::PlaneStrain {
-            ui.small("平面应变按单位厚度计算，厚度输入被忽略。");
+            ui.small("平面应变按单位厚度计算，截面厚度被忽略。");
         }
+
+        ui.separator();
+        ui.heading("截面");
+        if self.sections.len() > 1 {
+            ui.horizontal(|ui| {
+                ui.label("编辑截面");
+                egui::ComboBox::from_id_salt("section_index")
+                    .selected_text(format!("#{}", self.section_index))
+                    .show_ui(ui, |ui| {
+                        for index in 0..self.sections.len() {
+                            ui.selectable_value(
+                                &mut self.section_index,
+                                index,
+                                format!("#{index}"),
+                            );
+                        }
+                    });
+            });
+        }
+        let material_options: Vec<(MaterialId, String)> = self
+            .materials
+            .iter()
+            .enumerate()
+            .map(|(index, _)| (MaterialId(index as u32), format!("#{index}")))
+            .collect();
+        let section_index = self.section_index.min(self.sections.len() - 1);
+        {
+            let plane_model = self.plane_model;
+            let section = &mut self.sections[section_index];
+            ui.horizontal(|ui| {
+                ui.label("材料");
+                egui::ComboBox::from_id_salt("section_material")
+                    .selected_text(format!("#{}", section.material.0))
+                    .show_ui(ui, |ui| {
+                        for (material, label) in &material_options {
+                            material_changed |= ui
+                                .selectable_value(&mut section.material, *material, label)
+                                .changed();
+                        }
+                    });
+            });
+            ui.horizontal(|ui| {
+                ui.label("厚度");
+                material_changed |= ui
+                    .add_enabled(
+                        plane_model == PlaneModel::PlaneStress,
+                        egui::DragValue::new(&mut section.thickness).speed(0.1),
+                    )
+                    .changed();
+            });
+        }
+
         if material_changed {
             self.error = None;
-            self.status = "材料已修改，需要重新求解".to_owned();
+            self.status = "材料或截面已修改，需要重新求解".to_owned();
             self.invalidate_result();
         }
         for (index, material) in self.materials.iter().enumerate() {
@@ -720,6 +777,14 @@ impl FemApp {
                 ui.colored_label(
                     egui::Color32::from_rgb(220, 80, 60),
                     format!("材料 #{index}：{error}"),
+                );
+            }
+        }
+        for (index, section) in self.sections.iter().enumerate() {
+            if let Err(error) = section.validate(self.plane_model) {
+                ui.colored_label(
+                    egui::Color32::from_rgb(220, 80, 60),
+                    format!("截面 #{index}：{error}"),
                 );
             }
         }

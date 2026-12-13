@@ -1,7 +1,7 @@
 use fem_import::{DropAxis, StlImportOptions, load_stl};
 use fem_solver::{
-    BoundaryConditions, Material, MaterialAssignment, MaterialExt, MaterialId, Mesh, Model, Node,
-    NodeId, PlaneModel, solve,
+    BoundaryConditions, Material, MaterialExt, MaterialId, Mesh, Model, Node, NodeId, PlaneModel,
+    Section, SectionAssignment, SectionId, solve,
 };
 
 fn single_triangle() -> Mesh {
@@ -27,7 +27,7 @@ fn uniform(mesh: Mesh, material: Material) -> Model {
 
 #[test]
 fn patch_test_all_prescribed() {
-    let model = uniform(single_triangle(), Material::isotropic(1000.0, 0.25, 1.0));
+    let model = uniform(single_triangle(), Material::isotropic(1000.0, 0.25));
     let mut bc = BoundaryConditions::default();
     // u_x = 0.01*x, u_y = -0.005*y
     let displacement = [(0.0, 0.0), (0.01, 0.0), (0.0, -0.005)];
@@ -102,7 +102,7 @@ fn rectangle_mesh(nx: usize, ny: usize, width: f64, height: f64) -> Mesh {
 fn cantilever_solves_and_balances_reactions() {
     let model = uniform(
         rectangle_mesh(8, 2, 10.0, 2.0),
-        Material::isotropic(1000.0, 0.3, 1.0),
+        Material::isotropic(1000.0, 0.3),
     );
     let mut bc = BoundaryConditions::default();
     for node in 0..=2 {
@@ -128,13 +128,17 @@ fn cantilever_solves_and_balances_reactions() {
 }
 
 #[test]
-fn per_element_materials_use_their_own_d_matrix() {
+fn per_element_sections_use_their_own_material() {
     let mut model = uniform(
         rectangle_mesh(1, 1, 1.0, 1.0),
-        Material::isotropic(1000.0, 0.25, 1.0),
+        Material::isotropic(1000.0, 0.25),
     );
-    model.materials.push(Material::isotropic(2000.0, 0.25, 1.0));
-    model.element_materials = MaterialAssignment::PerElement(vec![MaterialId(0), MaterialId(1)]);
+    model.materials.push(Material::isotropic(2000.0, 0.25));
+    model.sections.push(Section {
+        material: MaterialId(1),
+        thickness: 1.0,
+    });
+    model.element_sections = SectionAssignment::PerElement(vec![SectionId(0), SectionId(1)]);
 
     let mut bc = BoundaryConditions::default();
     for (index, node) in model.mesh.nodes.iter().enumerate() {
@@ -150,8 +154,8 @@ fn per_element_materials_use_their_own_d_matrix() {
     let strain = nalgebra::Vector3::new(0.01, -0.005, 0.0);
 
     for stress in &result.stresses {
-        let material_id = model.element_materials.get(stress.element).unwrap();
-        let expected = model.materials[material_id.index()].d_matrix(model.plane_model) * strain;
+        let material = model.material_for(stress.element).unwrap();
+        let expected = material.d_matrix(model.plane_model) * strain;
         for component in 0..3 {
             assert!((stress.stress[component] - expected[component]).abs() < 1e-10);
         }
@@ -164,25 +168,25 @@ fn per_element_materials_use_their_own_d_matrix() {
 }
 
 #[test]
-fn rejects_invalid_material_assignments() {
+fn rejects_invalid_section_assignments() {
     let bc = BoundaryConditions::default();
 
     let mut model = uniform(single_triangle(), Material::default());
-    model.element_materials = MaterialAssignment::PerElement(Vec::new());
+    model.element_sections = SectionAssignment::PerElement(Vec::new());
     assert!(matches!(
         solve(&model, &bc).unwrap_err(),
         fem_solver::FemError::InvalidMaterial(_)
     ));
 
     let mut model = uniform(single_triangle(), Material::default());
-    model.element_materials = MaterialAssignment::PerElement(vec![MaterialId(1)]);
+    model.element_sections = SectionAssignment::PerElement(vec![SectionId(1)]);
     assert!(matches!(
         solve(&model, &bc).unwrap_err(),
         fem_solver::FemError::InvalidMaterial(_)
     ));
 
     let mut model = uniform(single_triangle(), Material::default());
-    model.element_materials = MaterialAssignment::Uniform(MaterialId(2));
+    model.element_sections = SectionAssignment::Uniform(SectionId(2));
     assert!(matches!(
         solve(&model, &bc).unwrap_err(),
         fem_solver::FemError::InvalidMaterial(_)
@@ -194,6 +198,36 @@ fn rejects_invalid_material_assignments() {
         solve(&model, &bc).unwrap_err(),
         fem_solver::FemError::InvalidMaterial(_)
     ));
+}
+
+#[test]
+fn section_thickness_scales_plane_stress_stiffness() {
+    let mesh = rectangle_mesh(1, 1, 1.0, 1.0);
+    let mut bc = BoundaryConditions::default();
+    for (index, node) in mesh.nodes.iter().enumerate() {
+        bc.prescribed
+            .insert(fem_solver::DofId(index as u32 * 2), 0.01 * node.position[0]);
+        bc.prescribed.insert(
+            fem_solver::DofId(index as u32 * 2 + 1),
+            -0.005 * node.position[1],
+        );
+    }
+
+    let thin = Model::uniform(
+        mesh.clone(),
+        PlaneModel::PlaneStress,
+        Material::isotropic(1000.0, 0.25),
+    )
+    .with_thickness(1.0);
+    let thick = thin.clone().with_thickness(2.0);
+
+    // Prescribed uniform strain: stress does not depend on thickness, but the
+    // reaction forces do.
+    let thin_result = solve(&thin, &bc).unwrap();
+    let thick_result = solve(&thick, &bc).unwrap();
+    for (thin, thick) in thin_result.reactions.iter().zip(&thick_result.reactions) {
+        assert!((thick - 2.0 * thin).abs() < 1e-9);
+    }
 }
 
 #[test]

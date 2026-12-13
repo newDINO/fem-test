@@ -1,6 +1,6 @@
 use fem_solver::{
-    BoundaryConditions, DofId, FemError, Material, MaterialAssignment, MaterialId, Model, Node,
-    NodeId, PlaneModel, solve,
+    BoundaryConditions, DofId, FemError, Material, MaterialId, Model, Node, NodeId, PlaneModel,
+    Section, SectionAssignment, SectionId, solve,
 };
 use fem_types::Mesh;
 use fem_types::format::{self, Boundary, DofLink, DofRef, DofValue, Results};
@@ -48,7 +48,7 @@ fn mesh_file_roundtrip_solves() {
     let loaded_model = loaded.model().unwrap().unwrap();
 
     loaded_model.mesh.validate().unwrap();
-    loaded_model.validate_materials().unwrap();
+    loaded_model.validate_sections().unwrap();
 
     let mut bc = BoundaryConditions::default();
     for node in [NodeId(0), NodeId(3)] {
@@ -94,10 +94,14 @@ fn per_element_assignment_roundtrip() {
     let mut model = Model::uniform(
         mesh,
         PlaneModel::PlaneStrain,
-        Material::isotropic(1000.0, 0.25, 1.0),
+        Material::isotropic(1000.0, 0.25),
     );
-    model.materials.push(Material::isotropic(2000.0, 0.3, 2.0));
-    model.element_materials = MaterialAssignment::PerElement(vec![MaterialId(1), MaterialId(0)]);
+    model.materials.push(Material::isotropic(2000.0, 0.3));
+    model.sections.push(Section {
+        material: MaterialId(1),
+        thickness: 2.0,
+    });
+    model.element_sections = SectionAssignment::PerElement(vec![SectionId(1), SectionId(0)]);
 
     let decoded = format::read_bytes(&encode(&format::File::from_model(model.clone()))).unwrap();
     assert_eq!(decoded.model().unwrap().unwrap(), model);
@@ -117,13 +121,13 @@ fn rejects_malformed_model_sections() {
         PlaneModel::PlaneStress,
         Material::default(),
     ));
-    file.element_materials = Some(MaterialAssignment::PerElement(vec![MaterialId(0)]));
+    file.element_sections = Some(SectionAssignment::PerElement(vec![SectionId(0)]));
     assert!(matches!(
         file.model().unwrap_err(),
         format::FormatError::InvalidModel(_)
     ));
 
-    file.element_materials = Some(MaterialAssignment::Uniform(MaterialId(3)));
+    file.element_sections = Some(SectionAssignment::Uniform(SectionId(3)));
     assert!(matches!(
         file.model().unwrap_err(),
         format::FormatError::InvalidModel(_)

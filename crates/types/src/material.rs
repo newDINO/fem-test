@@ -26,8 +26,6 @@ pub struct IsotropicMaterial {
     /// consistent with the geometry and loads.
     pub youngs_modulus: f64,
     pub poisson_ratio: f64,
-    /// Only used for plane stress. Plane strain uses unit thickness.
-    pub thickness: f64,
 }
 
 impl Default for IsotropicMaterial {
@@ -35,7 +33,6 @@ impl Default for IsotropicMaterial {
         Self {
             youngs_modulus: 210_000.0,
             poisson_ratio: 0.3,
-            thickness: 1.0,
         }
     }
 }
@@ -47,11 +44,10 @@ impl Default for Material {
 }
 
 impl Material {
-    pub const fn isotropic(youngs_modulus: f64, poisson_ratio: f64, thickness: f64) -> Self {
+    pub const fn isotropic(youngs_modulus: f64, poisson_ratio: f64) -> Self {
         Self::Isotropic(IsotropicMaterial {
             youngs_modulus,
             poisson_ratio,
-            thickness,
         })
     }
 
@@ -64,15 +60,6 @@ impl Material {
     pub fn isotropic_material_mut(&mut self) -> Option<&mut IsotropicMaterial> {
         match self {
             Self::Isotropic(material) => Some(material),
-        }
-    }
-
-    /// Thickness scale used by the stiffness integral for the given analysis
-    /// assumption.
-    pub fn thickness_factor(&self, plane_model: PlaneModel) -> f64 {
-        match (self, plane_model) {
-            (Self::Isotropic(material), PlaneModel::PlaneStress) => material.thickness,
-            (Self::Isotropic(_), PlaneModel::PlaneStrain) => 1.0,
         }
     }
 

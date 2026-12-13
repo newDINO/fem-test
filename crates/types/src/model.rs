@@ -1,10 +1,8 @@
-use std::error::Error;
-use std::fmt;
-
 use serde::{Deserialize, Serialize};
 
 use crate::material::{Material, MaterialId};
 use crate::mesh::{ElemId, Mesh};
+use crate::section::{Section, SectionAssignment, SectionAssignmentError, SectionId};
 
 /// Plane stress vs plane strain is a property of the analysis, not of a single
 /// material, so it is stored once per model.
@@ -14,195 +12,83 @@ pub enum PlaneModel {
     PlaneStrain,
 }
 
-/// How elements map to the material library.
-///
-/// Both variants describe the same kind of data; `Uniform` is simply the
-/// compact form for the common case. A uniform assignment stores the material
-/// id explicitly instead of relying on an "empty means material 0" convention.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MaterialAssignment {
-    Uniform(MaterialId),
-    /// One entry per triangle. The length must match the mesh.
-    PerElement(Vec<MaterialId>),
-}
-
-impl MaterialAssignment {
-    pub fn uniform(material: MaterialId) -> Self {
-        Self::Uniform(material)
-    }
-
-    pub fn get(&self, element: ElemId) -> Option<MaterialId> {
-        match self {
-            Self::Uniform(material) => Some(*material),
-            Self::PerElement(materials) => materials.get(element.index()).copied(),
-        }
-    }
-
-    pub fn is_uniform(&self) -> bool {
-        matches!(self, Self::Uniform(_))
-    }
-
-    pub fn material_count(&self) -> usize {
-        match self {
-            Self::Uniform(_) => 1,
-            Self::PerElement(materials) => materials.len(),
-        }
-    }
-
-    /// Check that every entry points into a library with `material_count`
-    /// entries. `PerElement` assignments must also cover every element.
-    pub fn validate(
-        &self,
-        element_count: usize,
-        material_count: usize,
-    ) -> Result<(), MaterialAssignmentError> {
-        match self {
-            Self::Uniform(material) => check_material(*material, None, material_count),
-            Self::PerElement(materials) => {
-                if materials.len() != element_count {
-                    return Err(MaterialAssignmentError::Length {
-                        expected: element_count,
-                        found: materials.len(),
-                    });
-                }
-                for (element, material) in materials.iter().enumerate() {
-                    check_material(*material, Some(element), material_count)?;
-                }
-                Ok(())
-            }
-        }
-    }
-
-    /// Replace the whole assignment with a single material.
-    pub fn set_all(&mut self, material: MaterialId) {
-        *self = Self::Uniform(material);
-    }
-
-    /// Assign one element without losing the other entries. Expands a uniform
-    /// assignment to per-element data only when the new material differs.
-    pub fn set(&mut self, element: ElemId, material: MaterialId, element_count: usize) {
-        match self {
-            Self::Uniform(current) => {
-                if *current == material {
-                    return;
-                }
-                let mut materials = vec![*current; element_count];
-                if let Some(slot) = materials.get_mut(element.index()) {
-                    *slot = material;
-                }
-                *self = Self::PerElement(materials);
-            }
-            Self::PerElement(materials) => {
-                if let Some(slot) = materials.get_mut(element.index()) {
-                    *slot = material;
-                }
-            }
-        }
-    }
-
-    /// Collapse a per-element assignment back to `Uniform` when every entry
-    /// agrees.
-    pub fn compact(&mut self) {
-        let Self::PerElement(materials) = self else {
-            return;
-        };
-        if let Some(first) = materials.first().copied()
-            && materials.iter().all(|material| *material == first)
-        {
-            *self = Self::Uniform(first);
-        }
-    }
-}
-
-fn check_material(
-    material: MaterialId,
-    element: Option<usize>,
-    material_count: usize,
-) -> Result<(), MaterialAssignmentError> {
-    if material.index() >= material_count {
-        Err(MaterialAssignmentError::UnknownMaterial { element, material })
-    } else {
-        Ok(())
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum MaterialAssignmentError {
-    EmptyLibrary,
-    Length {
-        expected: usize,
-        found: usize,
-    },
-    UnknownMaterial {
-        element: Option<usize>,
-        material: MaterialId,
-    },
-}
-
-impl fmt::Display for MaterialAssignmentError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyLibrary => write!(f, "the material library is empty"),
-            Self::Length { expected, found } => write!(
-                f,
-                "material assignment has {found} entries but the mesh has {expected} elements"
-            ),
-            Self::UnknownMaterial {
-                element: Some(element),
-                material,
-            } => write!(
-                f,
-                "element {element} references unknown material {}",
-                material.0
-            ),
-            Self::UnknownMaterial {
-                element: None,
-                material,
-            } => write!(f, "assignment references unknown material {}", material.0),
-        }
-    }
-}
-
-impl Error for MaterialAssignmentError {}
-
 /// A complete analysis model: geometry, the global plane assumption, the
-/// material library and the element-to-material assignment.
+/// material and section libraries, and the element-to-section assignment.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Model {
     pub mesh: Mesh,
     pub plane_model: PlaneModel,
+    /// Constitutive models.
     pub materials: Vec<Material>,
-    pub element_materials: MaterialAssignment,
+    /// Regions that reference a material and carry geometric properties such
+    /// as the plane-stress thickness.
+    pub sections: Vec<Section>,
+    pub element_sections: SectionAssignment,
 }
 
 impl Model {
-    /// One material for the whole mesh.
+    /// One material and one default section (unit thickness) for the whole
+    /// mesh.
     pub fn uniform(mesh: Mesh, plane_model: PlaneModel, material: Material) -> Self {
         Self {
             mesh,
             plane_model,
             materials: vec![material],
-            element_materials: MaterialAssignment::Uniform(MaterialId(0)),
+            sections: vec![Section::default()],
+            element_sections: SectionAssignment::Uniform(SectionId(0)),
         }
+    }
+
+    /// Set the thickness of the first section, for the common single-section
+    /// model.
+    pub fn with_thickness(mut self, thickness: f64) -> Self {
+        if let Some(section) = self.sections.first_mut() {
+            section.thickness = thickness;
+        }
+        self
     }
 
     pub fn material(&self, material: MaterialId) -> Option<&Material> {
         self.materials.get(material.index())
     }
 
-    pub fn material_for(&self, element: ElemId) -> Option<&Material> {
-        self.material(self.element_materials.get(element)?)
+    pub fn section(&self, section: SectionId) -> Option<&Section> {
+        self.sections.get(section.index())
     }
 
-    /// Structural checks that do not depend on the solver: non-empty library,
-    /// one assignment entry per element and every id inside the library.
-    /// Material parameter validation (E > 0, ...) lives in the solver.
-    pub fn validate_materials(&self) -> Result<(), MaterialAssignmentError> {
-        if self.materials.is_empty() {
-            return Err(MaterialAssignmentError::EmptyLibrary);
+    pub fn section_for(&self, element: ElemId) -> Option<&Section> {
+        self.section(self.element_sections.get(element)?)
+    }
+
+    pub fn material_for(&self, element: ElemId) -> Option<&Material> {
+        self.material(self.section_for(element)?.material)
+    }
+
+    /// Resolve both the section and its material for one element.
+    pub fn section_and_material_for(&self, element: ElemId) -> Option<(&Section, &Material)> {
+        let section = self.section_for(element)?;
+        let material = self.material(section.material)?;
+        Some((section, material))
+    }
+
+    /// Structural checks that do not depend on the solver: a non-empty section
+    /// list, one assignment entry per element, every section id inside the
+    /// list and every section pointing at an existing material. Material
+    /// parameter validation (E > 0, ...) lives in the solver.
+    pub fn validate_sections(&self) -> Result<(), SectionAssignmentError> {
+        if self.sections.is_empty() {
+            return Err(SectionAssignmentError::EmptySections);
         }
-        self.element_materials
-            .validate(self.mesh.triangles.len(), self.materials.len())
+        self.element_sections
+            .validate(self.mesh.triangles.len(), self.sections.len())?;
+        for (index, section) in self.sections.iter().enumerate() {
+            if section.material.index() >= self.materials.len() {
+                return Err(SectionAssignmentError::UnknownMaterial {
+                    section: index,
+                    material: section.material,
+                });
+            }
+        }
+        Ok(())
     }
 }

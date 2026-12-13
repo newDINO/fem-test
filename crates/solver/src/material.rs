@@ -2,6 +2,7 @@ use nalgebra::Matrix3;
 
 pub use fem_types::material::{IsotropicMaterial, Material, MaterialId};
 pub use fem_types::model::PlaneModel;
+pub use fem_types::section::{Section, SectionAssignment, SectionId};
 
 use crate::error::FemError;
 
@@ -13,7 +14,7 @@ pub trait MaterialExt {
 }
 
 impl MaterialExt for Material {
-    fn validate(&self, plane_model: PlaneModel) -> Result<(), FemError> {
+    fn validate(&self, _plane_model: PlaneModel) -> Result<(), FemError> {
         match self {
             Material::Isotropic(material) => {
                 if !material.youngs_modulus.is_finite() || material.youngs_modulus <= 0.0 {
@@ -27,13 +28,6 @@ impl MaterialExt for Material {
                 {
                     return Err(FemError::InvalidMaterial(
                         "ν must satisfy -1 < ν < 0.5".to_owned(),
-                    ));
-                }
-                if plane_model == PlaneModel::PlaneStress
-                    && (!material.thickness.is_finite() || material.thickness <= 0.0)
-                {
-                    return Err(FemError::InvalidMaterial(
-                        "plane-stress thickness must be finite and greater than zero".to_owned(),
                     ));
                 }
                 Ok(())
@@ -77,6 +71,33 @@ impl MaterialExt for Material {
                     }
                 }
             }
+        }
+    }
+}
+
+/// Solver-side section behavior: thickness validation and the factor used by
+/// the stiffness integral.
+pub trait SectionExt {
+    fn validate(&self, plane_model: PlaneModel) -> Result<(), FemError>;
+    fn thickness_factor(&self, plane_model: PlaneModel) -> f64;
+}
+
+impl SectionExt for Section {
+    fn validate(&self, plane_model: PlaneModel) -> Result<(), FemError> {
+        if plane_model == PlaneModel::PlaneStress
+            && (!self.thickness.is_finite() || self.thickness <= 0.0)
+        {
+            return Err(FemError::InvalidMaterial(
+                "plane-stress section thickness must be finite and greater than zero".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn thickness_factor(&self, plane_model: PlaneModel) -> f64 {
+        match plane_model {
+            PlaneModel::PlaneStress => self.thickness,
+            PlaneModel::PlaneStrain => 1.0,
         }
     }
 }

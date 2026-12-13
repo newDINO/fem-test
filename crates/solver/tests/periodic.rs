@@ -102,7 +102,7 @@ fn periodic_patch_test_reproduces_uniform_strain() {
     let model = Model::uniform(
         rectangle_mesh(nx, ny, width, height),
         PlaneModel::PlaneStress,
-        Material::isotropic(1000.0, 0.3, 1.0),
+        Material::isotropic(1000.0, 0.3),
     );
     let strain = [1e-3, -4e-4, 2e-4];
     let bc = periodic_bc(&model.mesh, nx, ny, width, height, strain);
@@ -132,6 +132,7 @@ fn periodic_patch_test_reproduces_uniform_strain() {
             index,
             model.mesh.triangle_coords(*triangle),
             &model.materials[0],
+            &model.sections[0],
             model.plane_model,
         )
         .unwrap();
@@ -180,7 +181,7 @@ fn homogeneous_periodic_cell_reproduces_d_matrix() {
     let model = Model::uniform(
         rectangle_mesh(nx, ny, width, height),
         PlaneModel::PlaneStress,
-        Material::isotropic(1000.0, 0.3, 1.0),
+        Material::isotropic(1000.0, 0.3),
     );
     let d = model.materials[0].d_matrix(model.plane_model);
 
@@ -215,7 +216,7 @@ fn periodic_boundary_survives_file_roundtrip() {
     let model = Model::uniform(
         rectangle_mesh(nx, ny, width, height),
         PlaneModel::PlaneStress,
-        Material::isotropic(1000.0, 0.3, 1.0),
+        Material::isotropic(1000.0, 0.3),
     );
     let strain = [1e-3, 2e-4, 3e-5];
     let bc = periodic_bc(&model.mesh, nx, ny, width, height, strain);
@@ -250,7 +251,7 @@ fn inconsistent_corner_offsets_are_rejected() {
     let model = Model::uniform(
         rectangle_mesh(nx, ny, width, height),
         PlaneModel::PlaneStress,
-        Material::isotropic(1000.0, 0.3, 1.0),
+        Material::isotropic(1000.0, 0.3),
     );
     let mut bc = periodic_bc(&model.mesh, nx, ny, width, height, [1e-3, 2e-3, 3e-4]);
 
@@ -277,7 +278,7 @@ fn chain_of_links_is_applied_by_the_solver() {
     let model = Model::uniform(
         mesh,
         PlaneModel::PlaneStress,
-        Material::isotropic(1000.0, 0.3, 1.0),
+        Material::isotropic(1000.0, 0.3),
     );
     let dofs = DofMap::new(model.mesh.nodes.len());
 

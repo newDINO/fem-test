@@ -120,17 +120,17 @@ pub fn solve(model: &Model, bc: &BoundaryConditions) -> Result<SolveResult, FemE
     let mut stresses = Vec::with_capacity(mesh.triangles.len());
     let mut max_displacement = 0.0_f64;
     for (element_index, tri) in mesh.triangles.iter().enumerate() {
-        let material = model
-            .material_for(ElemId(element_index as u32))
-            .ok_or_else(|| {
-                FemError::InvalidMaterial(format!(
-                    "element {element_index} has no material assignment"
-                ))
-            })?;
+        let element = ElemId(element_index as u32);
+        let (section, material) = model.section_and_material_for(element).ok_or_else(|| {
+            FemError::InvalidMaterial(format!(
+                "element {element_index} has no section or material assignment"
+            ))
+        })?;
         let kernel = Tri3Kernel::new(
             element_index,
             mesh.triangle_coords(*tri),
             material,
+            section,
             model.plane_model,
         )?;
         let ue = SVector::<f64, 6>::new(

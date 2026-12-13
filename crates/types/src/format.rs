@@ -21,15 +21,17 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{MaterialAssignment, Model, PlaneModel};
+use crate::model::{Model, PlaneModel};
 use crate::result::von_mises_stress;
+use crate::section::{Section, SectionAssignment};
 use crate::{ElemId, ElementStress, Material, Mesh, NodeId, SolveResult};
 
 pub const VERSION: u16 = 1;
 
 /// A file. The mesh is always present; the analysis fields form one unit:
-/// either all of `plane_model`, `materials` and `element_materials` are present
-/// (a complete model), or none of them are (a mesh-only file).
+/// either all of `plane_model`, `materials`, `sections` and
+/// `element_sections` are present (a complete model), or none of them are (a
+/// mesh-only file).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct File {
     /// File format version, checked by [`read_bytes`]. Constructors always use
@@ -42,7 +44,9 @@ pub struct File {
     #[serde(default)]
     pub materials: Vec<Material>,
     #[serde(default)]
-    pub element_materials: Option<MaterialAssignment>,
+    pub sections: Vec<Section>,
+    #[serde(default)]
+    pub element_sections: Option<SectionAssignment>,
     #[serde(default)]
     pub boundary: Option<Boundary>,
     #[serde(default)]
@@ -57,7 +61,8 @@ impl File {
             mesh,
             plane_model: None,
             materials: Vec::new(),
-            element_materials: None,
+            sections: Vec::new(),
+            element_sections: None,
             boundary: None,
             results: None,
         }
@@ -68,14 +73,16 @@ impl File {
             mesh,
             plane_model,
             materials,
-            element_materials,
+            sections,
+            element_sections,
         } = model;
         Self {
             version: VERSION,
             mesh,
             plane_model: Some(plane_model),
             materials,
-            element_materials: Some(element_materials),
+            sections,
+            element_sections: Some(element_sections),
             boundary: None,
             results: None,
         }
@@ -96,7 +103,8 @@ impl File {
     pub fn model(&self) -> Result<Option<Model>, FormatError> {
         let has_analysis = self.plane_model.is_some()
             || !self.materials.is_empty()
-            || self.element_materials.is_some();
+            || !self.sections.is_empty()
+            || self.element_sections.is_some();
         if !has_analysis {
             return Ok(None);
         }
@@ -111,9 +119,14 @@ impl File {
                 "material library is empty (plane model is present)".to_owned(),
             ));
         }
-        let Some(element_materials) = &self.element_materials else {
+        if self.sections.is_empty() {
             return Err(FormatError::InvalidModel(
-                "element material assignment is missing".to_owned(),
+                "section list is empty (materials are present)".to_owned(),
+            ));
+        }
+        let Some(element_sections) = &self.element_sections else {
+            return Err(FormatError::InvalidModel(
+                "element section assignment is missing".to_owned(),
             ));
         };
 
@@ -121,10 +134,11 @@ impl File {
             mesh: self.mesh.clone(),
             plane_model,
             materials: self.materials.clone(),
-            element_materials: element_materials.clone(),
+            sections: self.sections.clone(),
+            element_sections: element_sections.clone(),
         };
         model
-            .validate_materials()
+            .validate_sections()
             .map_err(|error| FormatError::InvalidModel(error.to_string()))?;
         Ok(Some(model))
     }
@@ -222,7 +236,7 @@ impl Results {
             )));
         }
         model
-            .validate_materials()
+            .validate_sections()
             .map_err(|error| FormatError::InvalidModel(error.to_string()))?;
 
         let displacements = self.displacements.iter().flatten().copied().collect();

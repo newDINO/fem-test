@@ -11,11 +11,13 @@ pub mod material;
 pub mod mesh;
 pub mod model;
 pub mod result;
+pub mod section;
 
 #[cfg(feature = "format")]
 pub mod format;
 
 pub use material::{IsotropicMaterial, Material, MaterialId};
 pub use mesh::{Bounds2, ElemId, Mesh, MeshError, Node, NodeId, signed_area2};
-pub use model::{MaterialAssignment, MaterialAssignmentError, Model, PlaneModel};
+pub use model::{Model, PlaneModel};
 pub use result::{ElementStress, SolveResult, von_mises_stress};
+pub use section::{Section, SectionAssignment, SectionAssignmentError, SectionId};

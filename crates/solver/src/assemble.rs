@@ -4,7 +4,7 @@ use fem_types::model::Model;
 use crate::dof::DofMap;
 use crate::element::Tri3Kernel;
 use crate::error::FemError;
-use crate::material::MaterialExt;
+use crate::material::{MaterialExt, SectionExt};
 use crate::mesh::ElemId;
 
 pub struct Assembly {
@@ -20,8 +20,11 @@ pub fn assemble(model: &Model) -> Result<Assembly, FemError> {
     mesh.validate()?;
 
     model
-        .validate_materials()
+        .validate_sections()
         .map_err(|error| FemError::InvalidMaterial(error.to_string()))?;
+    for section in &model.sections {
+        section.validate(model.plane_model)?;
+    }
     for material in &model.materials {
         material.validate(model.plane_model)?;
     }
@@ -30,15 +33,14 @@ pub fn assemble(model: &Model) -> Result<Assembly, FemError> {
     let mut triplets = Vec::with_capacity(mesh.triangles.len() * 36);
 
     for (element_index, tri) in mesh.triangles.iter().enumerate() {
-        let material = model
-            .material_for(ElemId(element_index as u32))
-            .ok_or_else(|| {
-                FemError::InvalidMaterial(format!(
-                    "element {element_index} has no material assignment"
-                ))
-            })?;
+        let element = ElemId(element_index as u32);
+        let (section, material) = model.section_and_material_for(element).ok_or_else(|| {
+            FemError::InvalidMaterial(format!(
+                "element {element_index} has no section or material assignment"
+            ))
+        })?;
         let coords = mesh.triangle_coords(*tri);
-        let kernel = Tri3Kernel::new(element_index, coords, material, model.plane_model)?;
+        let kernel = Tri3Kernel::new(element_index, coords, material, section, model.plane_model)?;
         let k = kernel.stiffness();
         let dofs = [
             dof_map.dof(tri[0], 0),

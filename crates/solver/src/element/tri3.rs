@@ -1,7 +1,7 @@
 use nalgebra::{Matrix3, SMatrix, SVector};
 
 use crate::error::FemError;
-use crate::material::{Material, MaterialExt, PlaneModel};
+use crate::material::{Material, MaterialExt, PlaneModel, Section, SectionExt};
 use crate::mesh::MeshError;
 
 pub type BMatrix = SMatrix<f64, 3, 6>;
@@ -21,6 +21,7 @@ impl Tri3Kernel {
         element_index: usize,
         coords: [[f64; 2]; 3],
         material: &Material,
+        section: &Section,
         plane_model: PlaneModel,
     ) -> Result<Self, FemError> {
         let a = coords[0];
@@ -67,7 +68,7 @@ impl Tri3Kernel {
         ) * inv_two_area;
 
         let d = material.d_matrix(plane_model);
-        let thickness_factor = material.thickness_factor(plane_model);
+        let thickness_factor = section.thickness_factor(plane_model);
         Ok(Self {
             area,
             b: bmat,

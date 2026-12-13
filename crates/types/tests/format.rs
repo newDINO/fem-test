@@ -1,7 +1,7 @@
 use fem_types::format::{self, Boundary, DofLink, DofRef, DofValue, File, FormatError, Results};
 use fem_types::{
-    ElemId, ElementStress, Material, MaterialAssignment, MaterialId, Mesh, Model, Node, NodeId,
-    PlaneModel, SolveResult, von_mises_stress,
+    ElemId, ElementStress, Material, MaterialId, Mesh, Model, Node, NodeId, PlaneModel, Section,
+    SectionAssignment, SectionId, SolveResult, von_mises_stress,
 };
 
 fn triangle_mesh() -> Mesh {
@@ -25,7 +25,7 @@ fn triangle_model() -> Model {
     Model::uniform(
         triangle_mesh(),
         PlaneModel::PlaneStress,
-        Material::isotropic(1000.0, 0.25, 1.0),
+        Material::isotropic(1000.0, 0.25),
     )
 }
 
@@ -141,8 +141,12 @@ fn model_roundtrip_keeps_boundary_and_assignment() {
     };
 
     let mut model = triangle_model();
-    model.materials.push(Material::isotropic(2000.0, 0.3, 2.0));
-    model.element_materials = MaterialAssignment::PerElement(vec![MaterialId(1)]);
+    model.materials.push(Material::isotropic(2000.0, 0.3));
+    model.sections.push(Section {
+        material: MaterialId(1),
+        thickness: 2.0,
+    });
+    model.element_sections = SectionAssignment::PerElement(vec![SectionId(1)]);
 
     let file = File::from_model(model.clone()).with_boundary(boundary.clone());
     let decoded = format::read_bytes(&encode(&file)).unwrap();
@@ -152,10 +156,19 @@ fn model_roundtrip_keeps_boundary_and_assignment() {
 }
 
 #[test]
-fn rejects_unknown_material_in_assignment() {
+fn rejects_unknown_section_references() {
     let mut file = triangle_file();
-    file.element_materials = Some(MaterialAssignment::Uniform(MaterialId(1)));
+    file.element_sections = Some(SectionAssignment::Uniform(SectionId(1)));
+    assert!(matches!(
+        file.model().unwrap_err(),
+        FormatError::InvalidModel(_)
+    ));
 
+    let mut file = triangle_file();
+    file.sections = vec![Section {
+        material: MaterialId(1),
+        thickness: 1.0,
+    }];
     assert!(matches!(
         file.model().unwrap_err(),
         FormatError::InvalidModel(_)
