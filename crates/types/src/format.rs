@@ -260,7 +260,7 @@ impl Results {
             let material = model.material_for(element).ok_or_else(|| {
                 FormatError::InvalidModel(format!("element {index} has no material"))
             })?;
-            let sigma_z = material.sigma_z(model.plane_model, stress[0], stress[1]);
+            let sigma_z = material.sigma_z(model.plane_model, *stress);
             stresses.push(ElementStress {
                 element,
                 stress: *stress,

@@ -156,6 +156,23 @@ fn model_roundtrip_keeps_boundary_and_assignment() {
 }
 
 #[test]
+fn anisotropic_material_roundtrip() {
+    let mut model = triangle_model();
+    model.materials[0] = Material::anisotropic(
+        [
+            [1000.0, 250.0, 100.0],
+            [250.0, 800.0, 50.0],
+            [100.0, 50.0, 300.0],
+        ],
+        PlaneModel::PlaneStrain,
+        [0.1, 0.2, 0.3],
+    );
+
+    let decoded = format::read_bytes(&encode(&File::from_model(model.clone()))).unwrap();
+    assert_eq!(decoded.model().unwrap(), Some(model));
+}
+
+#[test]
 fn rejects_unknown_section_references() {
     let mut file = triangle_file();
     file.element_sections = Some(SectionAssignment::Uniform(SectionId(1)));
@@ -181,7 +198,7 @@ fn results_roundtrip_and_recompute_derived_values() {
     let material = &model.materials[0];
 
     let stress = [10.0, 20.0, 30.0];
-    let sigma_z = material.sigma_z(model.plane_model, stress[0], stress[1]);
+    let sigma_z = material.sigma_z(model.plane_model, stress);
     let result = SolveResult {
         displacements: vec![0.0, 0.0, 0.001, 0.0, 0.0, -0.002],
         reactions: vec![1.0, 2.0, 0.0, 0.0, 0.0, 0.0],

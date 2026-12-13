@@ -143,7 +143,7 @@ pub fn solve(model: &Model, bc: &BoundaryConditions) -> Result<SolveResult, FemE
         );
         let stress = kernel.stress(&ue);
         let (sx, sy, txy) = (stress[0], stress[1], stress[2]);
-        let sz = material.sigma_z(model.plane_model, sx, sy);
+        let sz = material.sigma_z(model.plane_model, [sx, sy, txy]);
         let von_mises = von_mises_stress(sx, sy, txy, sz);
         stresses.push(ElementStress {
             element: ElemId(element_index as u32),

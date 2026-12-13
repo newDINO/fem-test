@@ -16,7 +16,10 @@ pub use error::FemError;
 pub use fem_types;
 pub use fem_types::model::Model;
 pub use fem_types::section::{Section, SectionAssignment, SectionAssignmentError, SectionId};
-pub use material::{IsotropicMaterial, Material, MaterialExt, MaterialId, PlaneModel, SectionExt};
+pub use material::{
+    AnisotropicMaterial, IsotropicMaterial, Material, MaterialExt, MaterialId, PlaneModel,
+    SectionExt,
+};
 pub use mesh::{Bounds2, ElemId, Mesh, MeshError, Node, NodeId};
 pub use result::{ElementStress, SolveResult};
 pub use solve::solve;

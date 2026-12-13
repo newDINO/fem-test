@@ -692,6 +692,17 @@ impl FemApp {
                         .add(egui::DragValue::new(&mut isotropic.poisson_ratio).speed(0.005))
                         .changed();
                 });
+            } else if let Some(anisotropic) = material.anisotropic_material() {
+                ui.small(format!(
+                    "各向异性（{}），刚度由外部 .fem 提供",
+                    plane_model_label(anisotropic.plane_model)
+                ));
+                for row in &anisotropic.stiffness {
+                    ui.monospace(format!(
+                        "{:>12.4e} {:>12.4e} {:>12.4e}",
+                        row[0], row[1], row[2]
+                    ));
+                }
             }
         }
 

@@ -230,6 +230,120 @@ fn section_thickness_scales_plane_stress_stiffness() {
     }
 }
 
+fn anisotropic_stiffness() -> [[f64; 3]; 3] {
+    [
+        [1000.0, 250.0, 100.0],
+        [250.0, 800.0, 50.0],
+        [100.0, 50.0, 300.0],
+    ]
+}
+
+#[test]
+fn anisotropic_patch_test_uses_the_given_stiffness() {
+    let stiffness = anisotropic_stiffness();
+    let model = Model::uniform(
+        single_triangle(),
+        PlaneModel::PlaneStress,
+        Material::anisotropic(stiffness, PlaneModel::PlaneStress, [0.0; 3]),
+    );
+
+    let strain = [0.01, -0.004, 0.003];
+    let shear_strain = 0.5 * strain[2];
+    let mut bc = BoundaryConditions::default();
+    let displacement = [
+        (0.0, 0.0),
+        (strain[0], shear_strain),
+        (shear_strain, strain[1]),
+    ];
+    for (index, (ux, uy)) in displacement.iter().enumerate() {
+        bc.prescribed
+            .insert(fem_solver::DofId(index as u32 * 2), *ux);
+        bc.prescribed
+            .insert(fem_solver::DofId(index as u32 * 2 + 1), *uy);
+    }
+
+    let result = solve(&model, &bc).unwrap();
+    let c = nalgebra::Matrix3::new(
+        stiffness[0][0],
+        stiffness[0][1],
+        stiffness[0][2],
+        stiffness[1][0],
+        stiffness[1][1],
+        stiffness[1][2],
+        stiffness[2][0],
+        stiffness[2][1],
+        stiffness[2][2],
+    );
+    let expected = c * nalgebra::Vector3::new(strain[0], strain[1], strain[2]);
+    for component in 0..3 {
+        assert!((result.stresses[0].stress[component] - expected[component]).abs() < 1e-9);
+    }
+    assert_eq!(result.stresses[0].sigma_z, 0.0);
+}
+
+#[test]
+fn anisotropic_plane_strain_returns_the_configured_sigma_z() {
+    let stiffness = anisotropic_stiffness();
+    let sigma_z_row = [0.1, 0.2, 0.3];
+    let model = Model::uniform(
+        single_triangle(),
+        PlaneModel::PlaneStrain,
+        Material::anisotropic(stiffness, PlaneModel::PlaneStrain, sigma_z_row),
+    );
+
+    let mut bc = BoundaryConditions::default();
+    let displacement = [(0.0, 0.0), (0.01, 0.0), (0.0, -0.004)];
+    for (index, (ux, uy)) in displacement.iter().enumerate() {
+        bc.prescribed
+            .insert(fem_solver::DofId(index as u32 * 2), *ux);
+        bc.prescribed
+            .insert(fem_solver::DofId(index as u32 * 2 + 1), *uy);
+    }
+
+    let result = solve(&model, &bc).unwrap();
+    let stress = result.stresses[0].stress;
+    let expected =
+        sigma_z_row[0] * stress[0] + sigma_z_row[1] * stress[1] + sigma_z_row[2] * stress[2];
+    assert!((result.stresses[0].sigma_z - expected).abs() < 1e-9);
+}
+
+#[test]
+fn rejects_invalid_anisotropic_stiffness() {
+    let bc = BoundaryConditions::default();
+
+    let asymmetric = [[1000.0, 100.0, 0.0], [0.0, 1000.0, 0.0], [0.0, 0.0, 300.0]];
+    let model = Model::uniform(
+        single_triangle(),
+        PlaneModel::PlaneStress,
+        Material::anisotropic(asymmetric, PlaneModel::PlaneStress, [0.0; 3]),
+    );
+    assert!(matches!(
+        solve(&model, &bc).unwrap_err(),
+        fem_solver::FemError::InvalidMaterial(_)
+    ));
+
+    let indefinite = [[1.0, 2.0, 0.0], [2.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let model = Model::uniform(
+        single_triangle(),
+        PlaneModel::PlaneStress,
+        Material::anisotropic(indefinite, PlaneModel::PlaneStress, [0.0; 3]),
+    );
+    assert!(matches!(
+        solve(&model, &bc).unwrap_err(),
+        fem_solver::FemError::InvalidMaterial(_)
+    ));
+
+    let model = Model::uniform(
+        single_triangle(),
+        PlaneModel::PlaneStress,
+        Material::anisotropic(anisotropic_stiffness(), PlaneModel::PlaneStrain, [0.0; 3]),
+    );
+    assert!(matches!(
+        solve(&model, &bc).unwrap_err(),
+        fem_solver::FemError::InvalidMaterial(_)
+    ));
+}
+
 #[test]
 fn loads_the_bundled_sample_plate() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/plate.stl");
