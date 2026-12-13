@@ -76,7 +76,7 @@ let model = Model::uniform(mesh, PlaneModel::PlaneStress, Material::default());
 format::write_to_path("plate.fem", &format::File::from_model(model))?;
 ```
 
-文件布局是 4 字节 magic `"FEMS"` + 2 字节小端版本号 + MessagePack 负载（`rmp-serde` 命名模式）。负载可以只含 `mesh`，也可以是完整模型；边界条件按“节点 + 分量”存储，不依赖求解器内部的 DOF 编号；周期约束以 `boundary.links` 保存，`offset` 显式存储，因此一个文件对应一个完整载荷工况。结果只保存原始量，von Mises、σz 等派生量在读取时重算。格式仍在早期阶段，版本号固定为 1，不保证旧文件兼容。
+整个文件是一个 MessagePack map（`rmp-serde` 命名模式），顶层包含 `version` 字段和 `mesh` 等字段，可以直接用任意 MessagePack viewer 打开。map 可以只含 `mesh`，也可以是完整模型；边界条件按“节点 + 分量”存储，不依赖求解器内部的 DOF 编号；周期约束以 `boundary.links` 保存，`offset` 显式存储，因此一个文件对应一个完整载荷工况。结果只保存原始量，von Mises、σz 等派生量在读取时重算。格式仍在早期阶段，版本号固定为 1，不保证旧文件兼容。
 
 ## 已知限制
 

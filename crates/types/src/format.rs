@@ -1,18 +1,16 @@
 //! MessagePack container for meshes, models and results.
 //!
-//! Layout:
+//! The whole file is a single MessagePack map written by `rmp-serde` with named
+//! fields, so a generic MessagePack viewer can open it. `version` is an ordinary
+//! field rather than a binary header:
 //!
 //! ```text
-//! offset  size  content
-//! 0       4     MAGIC ("FEMS")
-//! 4       2     VERSION, little endian
-//! 6       ..    MessagePack payload (struct fields are encoded as maps)
+//! { "version": 1, "mesh": { ... }, ... }
 //! ```
 //!
-//! The header is written by hand so that a reader can reject a file written by
-//! an incompatible version *before* trying to deserialize it. The payload uses
-//! `rmp-serde` with named fields, so adding a new optional field is a
-//! backwards-compatible change as long as the version stays the same.
+//! A reader checks `version` after decoding; a file with an incompatible
+//! version is rejected instead of being reinterpreted. Unknown fields are
+//! ignored, so adding an optional field does not need a version bump.
 //!
 //! The format is still under active development: it stays at version 1 even
 //! while fields change, and only stable formats will get migration code.
@@ -27,15 +25,17 @@ use crate::model::{MaterialAssignment, Model, PlaneModel};
 use crate::result::von_mises_stress;
 use crate::{ElemId, ElementStress, Material, Mesh, NodeId, SolveResult};
 
-pub const MAGIC: [u8; 4] = *b"FEMS";
 pub const VERSION: u16 = 1;
-pub const HEADER_LEN: usize = 6;
 
 /// A file. The mesh is always present; the analysis fields form one unit:
 /// either all of `plane_model`, `materials` and `element_materials` are present
 /// (a complete model), or none of them are (a mesh-only file).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct File {
+    /// File format version, checked by [`read_bytes`]. Constructors always use
+    /// [`VERSION`]; it is a payload field so that the file stays plain
+    /// MessagePack.
+    pub version: u16,
     pub mesh: Mesh,
     #[serde(default)]
     pub plane_model: Option<PlaneModel>,
@@ -53,6 +53,7 @@ impl File {
     /// A mesh-only file, for mesh generators that do not know about materials.
     pub fn new(mesh: Mesh) -> Self {
         Self {
+            version: VERSION,
             mesh,
             plane_model: None,
             materials: Vec::new(),
@@ -70,6 +71,7 @@ impl File {
             element_materials,
         } = model;
         Self {
+            version: VERSION,
             mesh,
             plane_model: Some(plane_model),
             materials,
@@ -273,10 +275,6 @@ impl Results {
 pub enum FormatError {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
-    #[error("not a FEM file (bad magic)")]
-    NotFemFile,
-    #[error("truncated FEM header")]
-    Truncated,
     #[error("unsupported FEM file version {found} (this build reads version {expected})")]
     UnsupportedVersion { found: u16, expected: u16 },
     #[error("MessagePack decode failed: {0}")]
@@ -293,12 +291,7 @@ pub enum FormatError {
 
 /// Serialize to a new byte vector.
 pub fn to_bytes(file: &File) -> Result<Vec<u8>, FormatError> {
-    let payload = rmp_serde::to_vec_named(file)?;
-    let mut bytes = Vec::with_capacity(HEADER_LEN + payload.len());
-    bytes.extend_from_slice(&MAGIC);
-    bytes.extend_from_slice(&VERSION.to_le_bytes());
-    bytes.extend_from_slice(&payload);
-    Ok(bytes)
+    Ok(rmp_serde::to_vec_named(file)?)
 }
 
 /// Serialize to any writer.
@@ -316,26 +309,17 @@ pub fn read<R: Read>(mut reader: R) -> Result<File, FormatError> {
 }
 
 pub fn read_bytes(bytes: &[u8]) -> Result<File, FormatError> {
-    if bytes.len() < HEADER_LEN {
-        return Err(FormatError::Truncated);
-    }
-    if bytes[0..4] != MAGIC {
-        return Err(FormatError::NotFemFile);
-    }
+    let mut deserializer = rmp_serde::Deserializer::new(std::io::Cursor::new(bytes));
+    let file = File::deserialize(&mut deserializer)?;
 
-    let version = u16::from_le_bytes([bytes[4], bytes[5]]);
-    if version != VERSION {
+    if file.version != VERSION {
         return Err(FormatError::UnsupportedVersion {
-            found: version,
+            found: file.version,
             expected: VERSION,
         });
     }
 
-    let payload = &bytes[HEADER_LEN..];
-    let mut deserializer = rmp_serde::Deserializer::new(std::io::Cursor::new(payload));
-    let file = File::deserialize(&mut deserializer)?;
-
-    if deserializer.position() as usize != payload.len() {
+    if deserializer.position() as usize != bytes.len() {
         return Err(FormatError::TrailingBytes);
     }
 

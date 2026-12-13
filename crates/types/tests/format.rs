@@ -48,36 +48,32 @@ fn to_bytes_matches_the_writer_api() {
 }
 
 #[test]
-fn mesh_roundtrip_has_header() {
+fn payload_is_plain_messagepack() {
     let file = triangle_file();
     let bytes = encode(&file);
 
-    assert_eq!(&bytes[0..4], b"FEMS");
+    // The file starts with a MessagePack map, not a binary magic header.
     assert_eq!(
-        u16::from_le_bytes([bytes[4], bytes[5]]),
-        format::VERSION,
-        "header stores the format version"
+        bytes[0] & 0xf0,
+        0x80,
+        "payload starts with a MessagePack map"
     );
+    assert_ne!(&bytes[..4], b"FEMS");
 
     let decoded = format::read_bytes(&bytes).unwrap();
     assert_eq!(decoded, file);
-}
-
-#[test]
-fn rejects_bad_magic() {
-    let mut bytes = encode(&triangle_file());
-    bytes[0] = b'X';
-
-    assert!(matches!(
-        format::read_bytes(&bytes).unwrap_err(),
-        FormatError::NotFemFile
-    ));
+    assert_eq!(decoded.version, format::VERSION);
 }
 
 #[test]
 fn rejects_unknown_version() {
     let mut bytes = encode(&triangle_file());
-    bytes[4..6].copy_from_slice(&99u16.to_le_bytes());
+
+    // `version` is the first map entry: map header, fixed string "version",
+    // then the value (a positive fixint for the current version).
+    assert_eq!(&bytes[1..9], b"\xa7version");
+    assert_eq!(bytes[9], format::VERSION as u8);
+    bytes[9] = 99;
 
     assert!(matches!(
         format::read_bytes(&bytes).unwrap_err(),
@@ -92,10 +88,7 @@ fn rejects_unknown_version() {
 fn rejects_truncated_and_trailing_bytes() {
     let bytes = encode(&triangle_file());
 
-    assert!(matches!(
-        format::read_bytes(&bytes[..4]).unwrap_err(),
-        FormatError::Truncated
-    ));
+    assert!(format::read_bytes(&bytes[..3]).is_err());
 
     let mut with_trailing = bytes.clone();
     with_trailing.push(0);
