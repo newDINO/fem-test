@@ -17,7 +17,9 @@ pub mod section;
 pub mod format;
 
 pub use material::{IsotropicMaterial, Material, MaterialId};
-pub use mesh::{Bounds2, ElemId, Mesh, MeshError, Node, NodeId, signed_area2};
+pub use mesh::{
+    Bounds2, ElemId, Element, ElementKind, Mesh, MeshError, Node, NodeId, signed_area2,
+};
 pub use model::{Model, PlaneModel};
-pub use result::{ElementStress, SolveResult, von_mises_stress};
+pub use result::{ElementStress, SolveResult, StressSample, StressValue, von_mises_stress};
 pub use section::{Section, SectionAssignment, SectionAssignmentError, SectionId};

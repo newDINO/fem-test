@@ -36,7 +36,7 @@ fn imports_planar_stl_and_welds_vertices() {
     .unwrap();
 
     assert_eq!(mesh.nodes.len(), 4);
-    assert_eq!(mesh.triangles.len(), 2);
+    assert_eq!(mesh.elements.len(), 2);
     assert_eq!(report.imported_triangles, 2);
 }
 
@@ -53,7 +53,7 @@ fn loads_stl_from_memory() {
     .unwrap();
 
     assert_eq!(mesh.nodes.len(), 4);
-    assert_eq!(mesh.triangles.len(), 2);
+    assert_eq!(mesh.elements.len(), 2);
     assert_eq!(report.imported_triangles, 2);
 }
 
@@ -91,6 +91,6 @@ fn welds_vertices_across_quantization_cells() {
     .unwrap();
 
     assert_eq!(mesh.nodes.len(), 4);
-    assert_eq!(mesh.triangles.len(), 2);
+    assert_eq!(mesh.elements.len(), 2);
     assert_eq!(report.welded_vertices, 4);
 }

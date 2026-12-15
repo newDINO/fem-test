@@ -5,7 +5,7 @@ use std::sync::Arc;
 use bytemuck::{Pod, Zeroable};
 use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu};
-use fem_solver::{BoundaryConditions, Mesh, NodeId, SolveResult};
+use fem_solver::{BoundaryConditions, Element, Mesh, NodeId, SolveResult};
 
 use crate::camera::Camera2d;
 
@@ -113,34 +113,69 @@ pub fn build_render_data(
     let stress_bounds = result.and_then(|result| {
         let mut min = f64::INFINITY;
         let mut max = f64::NEG_INFINITY;
-        for stress in &result.stresses {
-            min = min.min(stress.von_mises);
-            max = max.max(stress.von_mises);
+        for element in &result.stresses {
+            for sample in &element.samples {
+                min = min.min(sample.von_mises);
+                max = max.max(sample.von_mises);
+            }
         }
         (min.is_finite() && max.is_finite()).then_some((min, max))
     });
 
-    for (element_index, tri) in mesh.triangles.iter().enumerate() {
-        let color = match (result, stress_bounds) {
-            (Some(result), Some((min, max))) => {
-                let vm = result
-                    .stresses
-                    .get(element_index)
-                    .map_or(min, |s| s.von_mises);
-                let range = max - min;
-                // With a uniform stress field there is no meaningful scale;
-                // use the middle color instead of dumping everything to blue.
-                let t = if range <= 1e-12 * max.abs().max(1.0) {
-                    0.5
-                } else {
-                    ((vm - min) / range) as f32
-                };
-                stress_color(t)
-            }
-            _ => [0.70, 0.77, 0.84, 1.0],
+    let default_color = [0.70, 0.77, 0.84, 1.0];
+    let color_for_vm = |vm: f64| -> [f32; 4] {
+        let Some((min, max)) = stress_bounds else {
+            return default_color;
         };
-        for node in tri {
-            push_vertex(&mut out.fill, position(*node), color);
+        let range = max - min;
+        // With a uniform stress field there is no meaningful scale;
+        // use the middle color instead of dumping everything to blue.
+        let t = if range <= 1e-12 * max.abs().max(1.0) {
+            0.5
+        } else {
+            ((vm - min) / range) as f32
+        };
+        stress_color(t)
+    };
+
+    for (element_index, element) in mesh.elements.iter().enumerate() {
+        let samples = result
+            .and_then(|result| result.stresses.get(element_index))
+            .map(|stress| stress.samples.as_slice());
+
+        match element {
+            Element::Tri3(nodes) => {
+                let color = samples
+                    .and_then(|samples| samples.first())
+                    .map_or(default_color, |sample| color_for_vm(sample.von_mises));
+                for &node in nodes {
+                    push_vertex(&mut out.fill, position(node), color);
+                }
+            }
+            Element::Tri6(nodes) => {
+                // Color each sub-triangle by the stress at its local nodes.
+                // If a result does not carry six nodal samples, fall back to
+                // a single constant color for the whole element.
+                let sample_color = |local_index: usize| -> [f32; 4] {
+                    match samples {
+                        Some(samples) if samples.len() == 6 => {
+                            color_for_vm(samples[local_index].von_mises)
+                        }
+                        Some(samples) if !samples.is_empty() => color_for_vm(samples[0].von_mises),
+                        _ => default_color,
+                    }
+                };
+                const SUBDIVISIONS: [[usize; 3]; 4] = [[0, 3, 5], [3, 1, 4], [5, 4, 2], [3, 4, 5]];
+                for sub in SUBDIVISIONS {
+                    for &local_index in &sub {
+                        push_vertex(
+                            &mut out.fill,
+                            position(nodes[local_index]),
+                            sample_color(local_index),
+                        );
+                    }
+                }
+            }
         }
     }
 

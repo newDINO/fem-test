@@ -1,14 +1,13 @@
 use faer::linalg::solvers::Solve;
 use faer::sparse::{SparseColMat, Triplet};
 use fem_types::model::Model;
-use nalgebra::SVector;
 
 use crate::assemble::assemble;
 use crate::bc::BoundaryConditions;
-use crate::element::Tri3Kernel;
+use crate::element::ElementKernel;
 use crate::error::FemError;
 use crate::mesh::ElemId;
-use crate::result::{ElementStress, SolveResult, von_mises_stress};
+use crate::result::{ElementStress, SolveResult, StressSample, von_mises_stress};
 
 pub fn solve(model: &Model, bc: &BoundaryConditions) -> Result<SolveResult, FemError> {
     let mesh = &model.mesh;
@@ -117,39 +116,45 @@ pub fn solve(model: &Model, bc: &BoundaryConditions) -> Result<SolveResult, FemE
         .map(|value| value.abs())
         .fold(0.0_f64, f64::max);
 
-    let mut stresses = Vec::with_capacity(mesh.triangles.len());
+    let mut stresses = Vec::with_capacity(mesh.elements.len());
     let mut max_displacement = 0.0_f64;
-    for (element_index, tri) in mesh.triangles.iter().enumerate() {
-        let element = ElemId(element_index as u32);
-        let (section, material) = model.section_and_material_for(element).ok_or_else(|| {
+    for (element_index, element) in mesh.elements.iter().enumerate() {
+        let element_id = ElemId(element_index as u32);
+        let (section, material) = model.section_and_material_for(element_id).ok_or_else(|| {
             FemError::InvalidMaterial(format!(
                 "element {element_index} has no section or material assignment"
             ))
         })?;
-        let kernel = Tri3Kernel::new(
+        let kernel = ElementKernel::new(
             element_index,
-            mesh.triangle_coords(*tri),
+            *element,
+            mesh,
             material,
             section,
             model.plane_model,
         )?;
-        let ue = SVector::<f64, 6>::new(
-            displacement[dof_map.dof(tri[0], 0).index()],
-            displacement[dof_map.dof(tri[0], 1).index()],
-            displacement[dof_map.dof(tri[1], 0).index()],
-            displacement[dof_map.dof(tri[1], 1).index()],
-            displacement[dof_map.dof(tri[2], 0).index()],
-            displacement[dof_map.dof(tri[2], 1).index()],
-        );
-        let stress = kernel.stress(&ue);
-        let (sx, sy, txy) = (stress[0], stress[1], stress[2]);
-        let sz = material.sigma_z(model.plane_model, [sx, sy, txy]);
-        let von_mises = von_mises_stress(sx, sy, txy, sz);
+        let mut ue = Vec::with_capacity(element.node_count() * 2);
+        for &node in element.nodes() {
+            ue.push(displacement[dof_map.dof(node, 0).index()]);
+            ue.push(displacement[dof_map.dof(node, 1).index()]);
+        }
+        let samples = kernel
+            .stress_samples(&ue)?
+            .into_iter()
+            .map(|value| {
+                let [sx, sy, txy] = value.stress;
+                let sigma_z = material.sigma_z(model.plane_model, value.stress);
+                StressSample {
+                    local: value.local,
+                    stress: value.stress,
+                    sigma_z,
+                    von_mises: von_mises_stress(sx, sy, txy, sigma_z),
+                }
+            })
+            .collect();
         stresses.push(ElementStress {
-            element: ElemId(element_index as u32),
-            stress: [sx, sy, txy],
-            sigma_z: sz,
-            von_mises,
+            element: element_id,
+            samples,
         });
     }
 

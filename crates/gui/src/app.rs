@@ -5,8 +5,8 @@ use eframe::egui;
 use eframe::egui_wgpu;
 use fem_import::{DropAxis, ImportReport, StlImportOptions, load_stl_bytes};
 use fem_solver::{
-    BoundaryConditions, Material, MaterialExt, MaterialId, Mesh, Model, NodeId, PlaneModel,
-    Section, SectionAssignment, SectionExt, SectionId, SolveResult, solve,
+    BoundaryConditions, Element, ElementKind, Material, MaterialExt, MaterialId, Mesh, Model,
+    NodeId, PlaneModel, Section, SectionAssignment, SectionExt, SectionId, SolveResult, solve,
 };
 use fem_types::format::{self, File as ProjectFile, Results};
 
@@ -28,6 +28,20 @@ fn section_assignment_label(assignment: &SectionAssignment) -> String {
         SectionAssignment::PerElement(sections) => {
             format!("逐单元（{} 个单元）", sections.len())
         }
+    }
+}
+
+fn mesh_summary(mesh: &Mesh) -> String {
+    let tri3 = mesh.count_kind(ElementKind::Tri3);
+    let tri6 = mesh.count_kind(ElementKind::Tri6);
+    match (tri3, tri6) {
+        (n, 0) => format!("{} 节点 / {n} 个 Tri3 单元", mesh.nodes.len()),
+        (0, n) => format!("{} 节点 / {n} 个 Tri6 单元", mesh.nodes.len()),
+        (a, b) => format!(
+            "{} 节点 / {} 个单元（{a} 个 Tri3，{b} 个 Tri6）",
+            mesh.nodes.len(),
+            mesh.elements.len()
+        ),
     }
 }
 
@@ -235,7 +249,7 @@ impl FemApp {
         match load_stl_bytes(bytes, options) {
             Ok((mesh, report)) => {
                 let node_count = mesh.nodes.len();
-                let triangle_count = mesh.triangles.len();
+                let element_count = mesh.elements.len();
                 let display = source.display();
                 self.mesh = Some(mesh);
                 self.report = Some(report);
@@ -251,7 +265,7 @@ impl FemApp {
                 self.project = None;
                 self.error = None;
                 self.status =
-                    format!("已从 {display} 加载 {node_count} 个节点、{triangle_count} 个三角形");
+                    format!("已从 {display} 加载 {node_count} 个节点、{element_count} 个三角形");
                 self.sync_editor_from_selection();
                 self.mark_dirty();
             }
@@ -282,6 +296,31 @@ impl FemApp {
         }
     }
 
+    fn promote_mesh_to_tri6(&mut self) {
+        let Some(mesh) = self.mesh.as_ref() else {
+            return;
+        };
+        match mesh.promote_to_tri6() {
+            Ok(promoted) => {
+                let node_count = promoted.nodes.len();
+                let element_count = promoted.elements.len();
+                self.mesh = Some(promoted);
+                self.result = None;
+                self.selection.clear();
+                self.error = None;
+                self.status = format!(
+                    "已升级为二次三角形：{node_count} 个节点、{element_count} 个 Tri6 单元；请重新求解"
+                );
+                self.sync_editor_from_selection();
+                self.mark_dirty();
+            }
+            Err(error) => {
+                self.error = Some(error.to_string());
+                self.status = "网格二次化失败".to_owned();
+            }
+        }
+    }
+
     fn load_fem(&mut self, source: FileRef, bytes: &[u8]) {
         let display = source.display();
         let file = match format::read_bytes(bytes) {
@@ -294,7 +333,7 @@ impl FemApp {
         };
 
         let node_count = file.mesh.nodes.len();
-        let triangle_count = file.mesh.triangles.len();
+        let element_count = file.mesh.elements.len();
 
         let model = match file.model() {
             Ok(Some(model)) => model,
@@ -374,12 +413,10 @@ impl FemApp {
 
         self.error = None;
         self.status = match &self.result {
-            Some(_) => format!(
-                "已打开 {display}：{node_count} 个节点、{triangle_count} 个三角形（含结果）"
-            ),
-            None => {
-                format!("已打开 {display}：{node_count} 个节点、{triangle_count} 个三角形")
+            Some(_) => {
+                format!("已打开 {display}：{node_count} 个节点、{element_count} 个单元（含结果）")
             }
+            None => format!("已打开 {display}：{node_count} 个节点、{element_count} 个单元"),
         };
         self.sync_editor_from_selection();
         self.mark_dirty();
@@ -629,6 +666,20 @@ impl FemApp {
                 }
             });
             ui.small("重新导入会按当前丢弃轴重建网格，并清除边界条件与结果。");
+            let can_promote = self.mesh.as_ref().is_some_and(|mesh| {
+                mesh.elements
+                    .iter()
+                    .all(|element| matches!(element, Element::Tri3(_)))
+            });
+            if ui
+                .add_enabled(can_promote, egui::Button::new("升级为二次三角形（T6）"))
+                .clicked()
+            {
+                self.promote_mesh_to_tri6();
+            }
+            ui.small(
+                "二次化会为每条边插入共享中点节点；原有节点上的边界条件保留，结果需重新求解。",
+            );
         }
 
         if let Some(report) = &self.report {
@@ -872,11 +923,7 @@ impl FemApp {
         if let Some(result) = &self.result {
             ui.separator();
             ui.heading("结果");
-            let max_vm = result
-                .stresses
-                .iter()
-                .map(|s| s.von_mises)
-                .fold(0.0_f64, f64::max);
+            let max_vm = result.max_von_mises();
             ui.label(format!("最大位移：{:.6e}", result.max_displacement));
             ui.label(format!("最大残差：{:.3e}", result.max_residual));
             ui.label(format!("最大 von Mises：{:.6e}", max_vm));
@@ -1069,11 +1116,7 @@ impl eframe::App for FemApp {
                 }
                 if let Some(mesh) = &self.mesh {
                     ui.separator();
-                    ui.label(format!(
-                        "{} 节点 / {} 单元",
-                        mesh.nodes.len(),
-                        mesh.triangles.len()
-                    ));
+                    ui.label(mesh_summary(mesh));
                 }
             });
         });
@@ -1081,11 +1124,7 @@ impl eframe::App for FemApp {
         egui::Panel::bottom("status").show(ui, |ui| {
             ui.horizontal(|ui| {
                 if let Some(mesh) = &self.mesh {
-                    ui.label(format!(
-                        "{} 节点 / {} 单元",
-                        mesh.nodes.len(),
-                        mesh.triangles.len()
-                    ));
+                    ui.label(mesh_summary(mesh));
                 }
                 ui.label("单位：无（保持单位一致）");
                 if let Some(p) = self.cursor_world {

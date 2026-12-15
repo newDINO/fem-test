@@ -2,8 +2,8 @@ use fem_solver::{
     BoundaryConditions, DofId, FemError, Material, MaterialId, Model, Node, NodeId, PlaneModel,
     Section, SectionAssignment, SectionId, solve,
 };
-use fem_types::Mesh;
 use fem_types::format::{self, Boundary, DofLink, DofRef, DofValue, Results};
+use fem_types::{Element, Mesh};
 
 fn rectangle_mesh(nx: usize, ny: usize, width: f64, height: f64) -> Mesh {
     let mut nodes = Vec::new();
@@ -19,18 +19,18 @@ fn rectangle_mesh(nx: usize, ny: usize, width: f64, height: f64) -> Mesh {
         }
     }
     let idx = |i: usize, j: usize| NodeId((j * (nx + 1) + i) as u32);
-    let mut triangles = Vec::new();
+    let mut elements = Vec::new();
     for j in 0..ny {
         for i in 0..nx {
             let a = idx(i, j);
             let b = idx(i + 1, j);
             let c = idx(i + 1, j + 1);
             let d = idx(i, j + 1);
-            triangles.push([a, b, c]);
-            triangles.push([a, c, d]);
+            elements.push(Element::Tri3([a, b, c]));
+            elements.push(Element::Tri3([a, c, d]));
         }
     }
-    Mesh { nodes, triangles }
+    Mesh { nodes, elements }
 }
 
 fn encode(file: &format::File) -> Vec<u8> {

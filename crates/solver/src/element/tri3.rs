@@ -3,15 +3,16 @@ use nalgebra::{Matrix3, SMatrix, SVector};
 use crate::error::FemError;
 use crate::material::{Material, MaterialExt, PlaneModel, Section, SectionExt};
 use crate::mesh::MeshError;
+use crate::result::StressValue;
 
-pub type BMatrix = SMatrix<f64, 3, 6>;
-pub type KMatrix = SMatrix<f64, 6, 6>;
+pub type Tri3BMatrix = SMatrix<f64, 3, 6>;
+pub type Tri3KMatrix = SMatrix<f64, 6, 6>;
 
 /// Constant-strain triangle (3-node triangle, CST).
 #[derive(Clone, Copy, Debug)]
 pub struct Tri3Kernel {
     pub area: f64,
-    pub b: BMatrix,
+    pub b: Tri3BMatrix,
     pub d: Matrix3<f64>,
     thickness_factor: f64,
 }
@@ -30,8 +31,8 @@ impl Tri3Kernel {
         let two_area = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
 
         if !two_area.is_finite() || two_area.abs() <= f64::EPSILON {
-            return Err(MeshError::DegenerateTriangle {
-                triangle: element_index,
+            return Err(MeshError::DegenerateElement {
+                element: element_index,
             }
             .into());
         }
@@ -46,7 +47,7 @@ impl Tri3Kernel {
         let (x3, y3) = (c[0], c[1]);
 
         // Strain-displacement matrix for a constant-strain triangle.
-        let bmat = BMatrix::new(
+        let bmat = Tri3BMatrix::new(
             y2 - y3,
             0.0,
             y3 - y1,
@@ -77,12 +78,21 @@ impl Tri3Kernel {
         })
     }
 
-    pub fn stiffness(&self) -> KMatrix {
+    pub fn stiffness(&self) -> Tri3KMatrix {
         let db = self.d * self.b;
         self.b.transpose() * db * (self.thickness_factor * self.area)
     }
 
     pub fn stress(&self, local_displacement: &SVector<f64, 6>) -> SVector<f64, 3> {
         self.d * self.b * local_displacement
+    }
+
+    /// The constant stress is reported once at the reference centroid.
+    pub fn stress_samples(&self, local_displacement: &SVector<f64, 6>) -> Vec<StressValue> {
+        let stress = self.stress(local_displacement);
+        vec![StressValue {
+            local: [1.0 / 3.0, 1.0 / 3.0],
+            stress: [stress[0], stress[1], stress[2]],
+        }]
     }
 }

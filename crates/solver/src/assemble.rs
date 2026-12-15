@@ -1,8 +1,8 @@
 use faer::sparse::Triplet;
 use fem_types::model::Model;
 
-use crate::dof::DofMap;
-use crate::element::Tri3Kernel;
+use crate::dof::{DofId, DofMap};
+use crate::element::ElementKernel;
 use crate::error::FemError;
 use crate::material::{MaterialExt, SectionExt};
 use crate::mesh::ElemId;
@@ -30,29 +30,34 @@ pub fn assemble(model: &Model) -> Result<Assembly, FemError> {
     }
 
     let dof_map = DofMap::new(mesh.nodes.len());
-    let mut triplets = Vec::with_capacity(mesh.triangles.len() * 36);
+    let mut triplets = Vec::with_capacity(mesh.elements.len() * 144);
 
-    for (element_index, tri) in mesh.triangles.iter().enumerate() {
-        let element = ElemId(element_index as u32);
-        let (section, material) = model.section_and_material_for(element).ok_or_else(|| {
+    for (element_index, element) in mesh.elements.iter().enumerate() {
+        let element_id = ElemId(element_index as u32);
+        let (section, material) = model.section_and_material_for(element_id).ok_or_else(|| {
             FemError::InvalidMaterial(format!(
                 "element {element_index} has no section or material assignment"
             ))
         })?;
-        let coords = mesh.triangle_coords(*tri);
-        let kernel = Tri3Kernel::new(element_index, coords, material, section, model.plane_model)?;
-        let k = kernel.stiffness();
-        let dofs = [
-            dof_map.dof(tri[0], 0),
-            dof_map.dof(tri[0], 1),
-            dof_map.dof(tri[1], 0),
-            dof_map.dof(tri[1], 1),
-            dof_map.dof(tri[2], 0),
-            dof_map.dof(tri[2], 1),
-        ];
+        let kernel = ElementKernel::new(
+            element_index,
+            *element,
+            mesh,
+            material,
+            section,
+            model.plane_model,
+        )?;
+        let k = kernel.stiffness()?;
+        let dofs: Vec<DofId> = element
+            .nodes()
+            .iter()
+            .flat_map(|&node| [dof_map.dof(node, 0), dof_map.dof(node, 1)])
+            .collect();
+        debug_assert_eq!(dofs.len(), kernel.ndof());
+        debug_assert_eq!((k.nrows(), k.ncols()), (dofs.len(), dofs.len()));
 
-        for i in 0..6 {
-            for j in 0..6 {
+        for i in 0..dofs.len() {
+            for j in 0..dofs.len() {
                 let value = k[(i, j)];
                 if value != 0.0 {
                     triplets.push(Triplet::new(dofs[i].index(), dofs[j].index(), value));

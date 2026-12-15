@@ -7,7 +7,7 @@ use std::path::Path;
 
 use stl_io::IndexedMesh;
 
-use fem_types::{Mesh, Node, NodeId, signed_area2};
+use fem_types::{Element, Mesh, Node, NodeId, signed_area2};
 
 use crate::ImportError;
 
@@ -201,7 +201,7 @@ pub fn import_stl_mesh(
 
     let mut nodes: Vec<Node> = Vec::new();
     let mut weld_map: HashMap<(i64, i64), Vec<NodeId>> = HashMap::new();
-    let mut triangles = Vec::new();
+    let mut elements = Vec::new();
     let mut seen_faces: HashSet<[u32; 3]> = HashSet::new();
     let mut skipped_duplicate = 0usize;
     let mut skipped_degenerate = 0usize;
@@ -295,20 +295,20 @@ pub fn import_stl_mesh(
         if twice_area < 0.0 {
             ids.swap(1, 2);
         }
-        triangles.push(ids);
+        elements.push(Element::Tri3(ids));
     }
 
-    if triangles.is_empty() {
+    if elements.is_empty() {
         return Err(ImportError::EmptyMesh);
     }
 
-    let mesh = Mesh { nodes, triangles };
+    let mesh = Mesh { nodes, elements };
     mesh.validate()?;
 
     let report = ImportReport {
         drop_axis: options.drop_axis,
         source_triangles: stl.faces.len(),
-        imported_triangles: mesh.triangles.len(),
+        imported_triangles: mesh.elements.len(),
         source_vertices: stl.vertices.len(),
         welded_vertices: mesh.nodes.len(),
         skipped_degenerate,

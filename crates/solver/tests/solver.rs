@@ -1,7 +1,7 @@
 use fem_import::{DropAxis, StlImportOptions, load_stl};
 use fem_solver::{
-    BoundaryConditions, Material, MaterialExt, MaterialId, Mesh, Model, Node, NodeId, PlaneModel,
-    Section, SectionAssignment, SectionId, solve,
+    BoundaryConditions, Element, Material, MaterialExt, MaterialId, Mesh, Model, Node, NodeId,
+    PlaneModel, Section, SectionAssignment, SectionId, solve,
 };
 
 fn single_triangle() -> Mesh {
@@ -17,7 +17,7 @@ fn single_triangle() -> Mesh {
                 position: [0.0, 1.0, 0.0],
             },
         ],
-        triangles: vec![[NodeId(0), NodeId(1), NodeId(2)]],
+        elements: vec![Element::Tri3([NodeId(0), NodeId(1), NodeId(2)])],
     }
 }
 
@@ -38,7 +38,7 @@ fn patch_test_all_prescribed() {
     }
 
     let result = solve(&model, &bc).unwrap();
-    let stress = result.stresses[0].stress;
+    let stress = result.stresses[0].samples[0].stress;
     let d = model.materials[0].d_matrix(model.plane_model);
     let expected = d * nalgebra::Vector3::new(0.01, -0.005, 0.0);
     assert!((stress[0] - expected[0]).abs() < 1e-10);
@@ -56,7 +56,7 @@ fn rigid_body_translation_has_zero_stress() {
         bc.prescribed.insert(fem_solver::DofId(node.0 * 2 + 1), 2.0);
     }
     let result = solve(&model, &bc).unwrap();
-    assert!(result.stresses[0].von_mises < 1e-9);
+    assert!(result.stresses[0].max_von_mises() < 1e-9);
 }
 
 #[test]
@@ -84,18 +84,18 @@ fn rectangle_mesh(nx: usize, ny: usize, width: f64, height: f64) -> Mesh {
         }
     }
     let idx = |i: usize, j: usize| NodeId((j * (nx + 1) + i) as u32);
-    let mut triangles = Vec::new();
+    let mut elements = Vec::new();
     for j in 0..ny {
         for i in 0..nx {
             let a = idx(i, j);
             let b = idx(i + 1, j);
             let c = idx(i + 1, j + 1);
             let d = idx(i, j + 1);
-            triangles.push([a, b, c]);
-            triangles.push([a, c, d]);
+            elements.push(Element::Tri3([a, b, c]));
+            elements.push(Element::Tri3([a, c, d]));
         }
     }
-    Mesh { nodes, triangles }
+    Mesh { nodes, elements }
 }
 
 #[test]
@@ -156,13 +156,16 @@ fn per_element_sections_use_their_own_material() {
     for stress in &result.stresses {
         let material = model.material_for(stress.element).unwrap();
         let expected = material.d_matrix(model.plane_model) * strain;
-        for component in 0..3 {
-            assert!((stress.stress[component] - expected[component]).abs() < 1e-10);
+        for sample in &stress.samples {
+            for component in 0..3 {
+                assert!((sample.stress[component] - expected[component]).abs() < 1e-10);
+            }
         }
     }
 
     assert!(
-        (result.stresses[0].stress[0] - result.stresses[1].stress[0]).abs() > 1e-6,
+        (result.stresses[0].samples[0].stress[0] - result.stresses[1].samples[0].stress[0]).abs()
+            > 1e-6,
         "the two materials should produce different stresses"
     );
 }
@@ -276,9 +279,11 @@ fn anisotropic_patch_test_uses_the_given_stiffness() {
     );
     let expected = c * nalgebra::Vector3::new(strain[0], strain[1], strain[2]);
     for component in 0..3 {
-        assert!((result.stresses[0].stress[component] - expected[component]).abs() < 1e-9);
+        assert!(
+            (result.stresses[0].samples[0].stress[component] - expected[component]).abs() < 1e-9
+        );
     }
-    assert_eq!(result.stresses[0].sigma_z, 0.0);
+    assert_eq!(result.stresses[0].samples[0].sigma_z, 0.0);
 }
 
 #[test]
@@ -301,10 +306,10 @@ fn anisotropic_plane_strain_returns_the_configured_sigma_z() {
     }
 
     let result = solve(&model, &bc).unwrap();
-    let stress = result.stresses[0].stress;
+    let stress = result.stresses[0].samples[0].stress;
     let expected =
         sigma_z_row[0] * stress[0] + sigma_z_row[1] * stress[1] + sigma_z_row[2] * stress[2];
-    assert!((result.stresses[0].sigma_z - expected).abs() < 1e-9);
+    assert!((result.stresses[0].samples[0].sigma_z - expected).abs() < 1e-9);
 }
 
 #[test]
@@ -350,8 +355,8 @@ fn loads_the_bundled_sample_plate() {
     let (mesh, report) = load_stl(path, StlImportOptions::default()).unwrap();
     assert_eq!(report.drop_axis, DropAxis::Z);
     assert!(mesh.nodes.len() > 4);
-    assert!(mesh.triangles.len() > 4);
-    assert_eq!(mesh.triangles.len(), report.imported_triangles);
+    assert!(mesh.elements.len() > 4);
+    assert_eq!(mesh.elements.len(), report.imported_triangles);
 
     // The sample should be solvable as a cantilever.
     let mut bc = BoundaryConditions::default();
@@ -388,4 +393,132 @@ fn loads_the_bundled_sample_plate() {
     let result = solve(&model, &bc).unwrap();
     assert!(result.max_displacement > 0.0);
     assert!(result.max_residual < 1e-9);
+}
+
+fn single_tri6() -> Mesh {
+    Mesh {
+        nodes: vec![
+            Node {
+                position: [0.0, 0.0, 0.0],
+            },
+            Node {
+                position: [1.0, 0.0, 0.0],
+            },
+            Node {
+                position: [0.0, 1.0, 0.0],
+            },
+            Node {
+                position: [0.5, 0.0, 0.0],
+            },
+            Node {
+                position: [0.5, 0.5, 0.0],
+            },
+            Node {
+                position: [0.0, 0.5, 0.0],
+            },
+        ],
+        elements: vec![Element::Tri6([
+            NodeId(0),
+            NodeId(1),
+            NodeId(2),
+            NodeId(3),
+            NodeId(4),
+            NodeId(5),
+        ])],
+    }
+}
+
+#[test]
+fn tri6_constant_strain_patch_test() {
+    let model = uniform(single_tri6(), Material::isotropic(1000.0, 0.25));
+    let strain = [0.01, -0.005, 0.003];
+    let mut bc = BoundaryConditions::default();
+    for (index, node) in model.mesh.nodes.iter().enumerate() {
+        let x = node.position[0];
+        let y = node.position[1];
+        let ux = strain[0] * x + 0.5 * strain[2] * y;
+        let uy = 0.5 * strain[2] * x + strain[1] * y;
+        bc.prescribed
+            .insert(fem_solver::DofId(index as u32 * 2), ux);
+        bc.prescribed
+            .insert(fem_solver::DofId(index as u32 * 2 + 1), uy);
+    }
+
+    let result = solve(&model, &bc).unwrap();
+    assert_eq!(result.stresses[0].samples.len(), 6);
+    let d = model.materials[0].d_matrix(model.plane_model);
+    let expected = d * nalgebra::Vector3::new(strain[0], strain[1], strain[2]);
+    for sample in &result.stresses[0].samples {
+        for component in 0..3 {
+            assert!((sample.stress[component] - expected[component]).abs() < 1e-9);
+        }
+    }
+}
+
+#[test]
+fn tri6_quadratic_displacement_recovers_linear_stress() {
+    let model = uniform(single_tri6(), Material::isotropic(1000.0, 0.25));
+    let mut bc = BoundaryConditions::default();
+    for (index, node) in model.mesh.nodes.iter().enumerate() {
+        let x = node.position[0];
+        bc.prescribed
+            .insert(fem_solver::DofId(index as u32 * 2), 0.01 * x * x);
+        bc.prescribed
+            .insert(fem_solver::DofId(index as u32 * 2 + 1), 0.0);
+    }
+
+    let result = solve(&model, &bc).unwrap();
+    let d = model.materials[0].d_matrix(model.plane_model);
+    for sample in &result.stresses[0].samples {
+        // For this element the reference coordinate u equals physical x.
+        let expected = d * nalgebra::Vector3::new(0.02 * sample.local[0], 0.0, 0.0);
+        for component in 0..3 {
+            assert!(
+                (sample.stress[component] - expected[component]).abs() < 1e-9,
+                "local {:?} component {component}: got {}, expected {}",
+                sample.local,
+                sample.stress[component],
+                expected[component]
+            );
+        }
+    }
+}
+
+#[test]
+fn tri6_cantilever_solves_and_balances_reactions() {
+    let mesh = rectangle_mesh(8, 2, 10.0, 2.0).promote_to_tri6().unwrap();
+    let model = uniform(mesh, Material::isotropic(1000.0, 0.3));
+    let mut bc = BoundaryConditions::default();
+
+    let mut left = 0;
+    let mut right = Vec::new();
+    for (index, node) in model.mesh.nodes.iter().enumerate() {
+        let id = NodeId(index as u32);
+        if node.position[0].abs() < 1e-12 {
+            bc.prescribed.insert(fem_solver::DofId(id.0 * 2), 0.0);
+            bc.prescribed.insert(fem_solver::DofId(id.0 * 2 + 1), 0.0);
+            left += 1;
+        } else if (node.position[0] - 10.0).abs() < 1e-12 {
+            right.push(id);
+        }
+    }
+    assert!(left > 3);
+    for &node in &right {
+        bc.forces.insert(
+            fem_solver::DofId(node.0 * 2 + 1),
+            -10.0 / right.len() as f64,
+        );
+    }
+
+    let result = solve(&model, &bc).unwrap();
+    assert!(result.max_displacement > 0.0);
+    assert!(result.max_residual < 1e-8);
+    for stress in &result.stresses {
+        assert_eq!(stress.samples.len(), 6);
+    }
+
+    let total_y_reaction: f64 = (0..model.mesh.nodes.len())
+        .map(|i| result.reactions[i * 2 + 1])
+        .sum();
+    assert!((total_y_reaction - 10.0).abs() < 1e-8);
 }

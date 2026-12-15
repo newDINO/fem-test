@@ -80,7 +80,7 @@ impl Model {
             return Err(SectionAssignmentError::EmptySections);
         }
         self.element_sections
-            .validate(self.mesh.triangles.len(), self.sections.len())?;
+            .validate(self.mesh.elements.len(), self.sections.len())?;
         for (index, section) in self.sections.iter().enumerate() {
             if section.material.index() >= self.materials.len() {
                 return Err(SectionAssignmentError::UnknownMaterial {

@@ -70,7 +70,7 @@ mod tests {
                     position: [-3.0, 0.0, 0.0],
                 },
             ],
-            triangles: Vec::new(),
+            elements: Vec::new(),
         }
     }
 

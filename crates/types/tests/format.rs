@@ -1,7 +1,8 @@
 use fem_types::format::{self, Boundary, DofLink, DofRef, DofValue, File, FormatError, Results};
 use fem_types::{
-    ElemId, ElementStress, Material, MaterialId, Mesh, Model, Node, NodeId, PlaneModel, Section,
-    SectionAssignment, SectionId, SolveResult, von_mises_stress,
+    ElemId, Element, ElementStress, Material, MaterialId, Mesh, Model, Node, NodeId, PlaneModel,
+    Section, SectionAssignment, SectionId, SolveResult, StressSample, StressValue,
+    von_mises_stress,
 };
 
 fn triangle_mesh() -> Mesh {
@@ -17,7 +18,7 @@ fn triangle_mesh() -> Mesh {
                 position: [0.0, 1.0, 0.0],
             },
         ],
-        triangles: vec![[NodeId(0), NodeId(1), NodeId(2)]],
+        elements: vec![Element::Tri3([NodeId(0), NodeId(1), NodeId(2)])],
     }
 }
 
@@ -198,15 +199,19 @@ fn results_roundtrip_and_recompute_derived_values() {
     let material = &model.materials[0];
 
     let stress = [10.0, 20.0, 30.0];
+    let local = [1.0 / 3.0, 1.0 / 3.0];
     let sigma_z = material.sigma_z(model.plane_model, stress);
     let result = SolveResult {
         displacements: vec![0.0, 0.0, 0.001, 0.0, 0.0, -0.002],
         reactions: vec![1.0, 2.0, 0.0, 0.0, 0.0, 0.0],
         stresses: vec![ElementStress {
             element: ElemId(0),
-            stress,
-            sigma_z,
-            von_mises: von_mises_stress(stress[0], stress[1], stress[2], sigma_z),
+            samples: vec![StressSample {
+                local,
+                stress,
+                sigma_z,
+                von_mises: von_mises_stress(stress[0], stress[1], stress[2], sigma_z),
+            }],
         }],
         max_displacement: 0.0025,
         max_residual: 1e-12,
@@ -217,7 +222,7 @@ fn results_roundtrip_and_recompute_derived_values() {
     let loaded = decoded.results.as_ref().unwrap();
 
     assert_eq!(loaded.displacements.len(), model.mesh.nodes.len());
-    assert_eq!(loaded.stresses, vec![stress]);
+    assert_eq!(loaded.stresses, vec![vec![StressValue { local, stress }]]);
 
     let rebuilt = loaded.to_solve(&model).unwrap();
     assert_eq!(rebuilt.stresses, result.stresses);
@@ -230,7 +235,10 @@ fn to_solve_rejects_size_mismatch() {
     let results = Results {
         displacements: vec![[0.0, 0.0]],
         reactions: None,
-        stresses: vec![[0.0, 0.0, 0.0]],
+        stresses: vec![vec![StressValue {
+            local: [1.0 / 3.0, 1.0 / 3.0],
+            stress: [0.0; 3],
+        }]],
         max_residual: None,
     };
 
@@ -238,4 +246,65 @@ fn to_solve_rejects_size_mismatch() {
         results.to_solve(&triangle_model()).unwrap_err(),
         FormatError::InvalidResult(_)
     ));
+}
+
+#[test]
+fn quadratic_mesh_and_stress_samples_roundtrip() {
+    let mesh = triangle_mesh().promote_to_tri6().unwrap();
+    let model = Model::uniform(
+        mesh,
+        PlaneModel::PlaneStrain,
+        Material::anisotropic(
+            [
+                [1000.0, 250.0, 100.0],
+                [250.0, 800.0, 50.0],
+                [100.0, 50.0, 300.0],
+            ],
+            PlaneModel::PlaneStrain,
+            [0.1, 0.2, 0.3],
+        ),
+    );
+    let material = &model.materials[0];
+    let locals = [
+        [0.0, 0.0],
+        [1.0, 0.0],
+        [0.0, 1.0],
+        [0.5, 0.0],
+        [0.5, 0.5],
+        [0.0, 0.5],
+    ];
+    let samples = locals
+        .iter()
+        .enumerate()
+        .map(|(index, &local)| {
+            let stress = [10.0 + index as f64, 20.0, 5.0];
+            let sigma_z = material.sigma_z(model.plane_model, stress);
+            StressSample {
+                local,
+                stress,
+                sigma_z,
+                von_mises: von_mises_stress(stress[0], stress[1], stress[2], sigma_z),
+            }
+        })
+        .collect();
+    let result = SolveResult {
+        displacements: vec![0.0; model.mesh.nodes.len() * 2],
+        reactions: vec![0.0; model.mesh.nodes.len() * 2],
+        stresses: vec![ElementStress {
+            element: ElemId(0),
+            samples,
+        }],
+        max_displacement: 0.0,
+        max_residual: 0.0,
+    };
+
+    let file = File::from_model(model.clone()).with_results(Results::from_solve(&result));
+    let decoded = format::read_bytes(&encode(&file)).unwrap();
+    assert_eq!(decoded.model().unwrap().unwrap(), model);
+    assert_eq!(
+        decoded.results.as_ref().unwrap().stresses[0].len(),
+        locals.len()
+    );
+    let rebuilt = decoded.results.as_ref().unwrap().to_solve(&model).unwrap();
+    assert_eq!(rebuilt.stresses, result.stresses);
 }

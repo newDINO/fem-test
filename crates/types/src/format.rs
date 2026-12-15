@@ -24,9 +24,11 @@ use serde::{Deserialize, Serialize};
 use crate::model::{Model, PlaneModel};
 use crate::result::von_mises_stress;
 use crate::section::{Section, SectionAssignment};
-use crate::{ElemId, ElementStress, Material, Mesh, NodeId, SolveResult};
+use crate::{
+    ElemId, ElementStress, Material, Mesh, NodeId, SolveResult, StressSample, StressValue,
+};
 
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 
 /// A file. The mesh is always present; the analysis fields form one unit:
 /// either all of `plane_model`, `materials`, `sections` and
@@ -197,8 +199,10 @@ pub struct Results {
     /// `reactions[i] = [rx, ry]` for node `i`, when stored.
     #[serde(default)]
     pub reactions: Option<Vec<[f64; 2]>>,
-    /// `stresses[i] = [sigma_x, sigma_y, tau_xy]` for triangle `i`.
-    pub stresses: Vec<[f64; 3]>,
+    /// Per-element stress samples. Each element entry stores one or more
+    /// samples in its reference triangle; linear triangles typically have one
+    /// constant sample, quadratic triangles have one sample per local node.
+    pub stresses: Vec<Vec<StressValue>>,
     /// Diagnostic only; cannot be derived from the displacement field.
     #[serde(default)]
     pub max_residual: Option<f64>,
@@ -208,7 +212,20 @@ impl Results {
     pub fn from_solve(result: &SolveResult) -> Self {
         let displacements = result.displacements.as_chunks::<2>().0.to_vec();
         let reactions = result.reactions.as_chunks::<2>().0.to_vec();
-        let stresses = result.stresses.iter().map(|s| s.stress).collect();
+        let stresses = result
+            .stresses
+            .iter()
+            .map(|element| {
+                element
+                    .samples
+                    .iter()
+                    .map(|sample| StressValue {
+                        local: sample.local,
+                        stress: sample.stress,
+                    })
+                    .collect()
+            })
+            .collect();
 
         Self {
             displacements,
@@ -228,11 +245,11 @@ impl Results {
                 mesh.nodes.len()
             )));
         }
-        if self.stresses.len() != mesh.triangles.len() {
+        if self.stresses.len() != mesh.elements.len() {
             return Err(FormatError::InvalidResult(format!(
                 "results contain {} elements but the mesh has {}",
                 self.stresses.len(),
-                mesh.triangles.len()
+                mesh.elements.len()
             )));
         }
         model
@@ -255,17 +272,40 @@ impl Results {
         };
 
         let mut stresses = Vec::with_capacity(self.stresses.len());
-        for (index, stress) in self.stresses.iter().enumerate() {
+        for (index, samples) in self.stresses.iter().enumerate() {
             let element = ElemId(index as u32);
             let material = model.material_for(element).ok_or_else(|| {
                 FormatError::InvalidModel(format!("element {index} has no material"))
             })?;
-            let sigma_z = material.sigma_z(model.plane_model, *stress);
+            if samples.is_empty() {
+                return Err(FormatError::InvalidResult(format!(
+                    "element {index} has no stress samples"
+                )));
+            }
+            let mut resolved = Vec::with_capacity(samples.len());
+            for sample in samples {
+                if !sample
+                    .local
+                    .iter()
+                    .chain(sample.stress.iter())
+                    .all(|v| v.is_finite())
+                {
+                    return Err(FormatError::InvalidResult(format!(
+                        "element {index} contains a non-finite stress sample"
+                    )));
+                }
+                let [sx, sy, txy] = sample.stress;
+                let sigma_z = material.sigma_z(model.plane_model, sample.stress);
+                resolved.push(StressSample {
+                    local: sample.local,
+                    stress: sample.stress,
+                    sigma_z,
+                    von_mises: von_mises_stress(sx, sy, txy, sigma_z),
+                });
+            }
             stresses.push(ElementStress {
                 element,
-                stress: *stress,
-                sigma_z,
-                von_mises: von_mises_stress(stress[0], stress[1], stress[2], sigma_z),
+                samples: resolved,
             });
         }
 

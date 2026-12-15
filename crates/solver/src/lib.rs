@@ -20,6 +20,9 @@ pub use material::{
     AnisotropicMaterial, IsotropicMaterial, Material, MaterialExt, MaterialId, PlaneModel,
     SectionExt,
 };
-pub use mesh::{Bounds2, ElemId, Mesh, MeshError, Node, NodeId};
-pub use result::{ElementStress, SolveResult};
+pub use mesh::{
+    Bounds2, ElemId, Element, ElementKind, Mesh, MeshError, Node, NodeId, signed_area2,
+    tri6_shape_derivatives,
+};
+pub use result::{ElementStress, SolveResult, StressSample, StressValue, von_mises_stress};
 pub use solve::solve;

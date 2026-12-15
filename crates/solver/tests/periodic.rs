@@ -1,5 +1,5 @@
 use fem_solver::{
-    BoundaryConditions, DofId, DofMap, Material, MaterialExt, Mesh, Model, Node, NodeId,
+    BoundaryConditions, DofId, DofMap, Element, Material, MaterialExt, Mesh, Model, Node, NodeId,
     PlaneModel, SolveResult, solve,
 };
 use fem_types::signed_area2;
@@ -18,18 +18,18 @@ fn rectangle_mesh(nx: usize, ny: usize, width: f64, height: f64) -> Mesh {
         }
     }
     let node = |i: usize, j: usize| NodeId((j * (nx + 1) + i) as u32);
-    let mut triangles = Vec::new();
+    let mut elements = Vec::new();
     for j in 0..ny {
         for i in 0..nx {
             let a = node(i, j);
             let b = node(i + 1, j);
             let c = node(i + 1, j + 1);
             let d = node(i, j + 1);
-            triangles.push([a, b, c]);
-            triangles.push([a, c, d]);
+            elements.push(Element::Tri3([a, b, c]));
+            elements.push(Element::Tri3([a, c, d]));
         }
     }
-    Mesh { nodes, triangles }
+    Mesh { nodes, elements }
 }
 
 fn node(nx: usize, i: usize, j: usize) -> NodeId {
@@ -80,12 +80,18 @@ fn average_stress(model: &Model, result: &SolveResult) -> [f64; 3] {
     let mut total_area = 0.0;
     let mut average = [0.0; 3];
 
-    for (index, triangle) in model.mesh.triangles.iter().enumerate() {
-        let [a, b, c] = model.mesh.triangle_coords(*triangle);
+    for (index, element) in model.mesh.elements.iter().enumerate() {
+        let Element::Tri3(triangle) = *element else {
+            panic!("test mesh is linear");
+        };
+        let [a, b, c] = model.mesh.node_coords(&triangle);
         let area = signed_area2(a, b, c).abs();
         total_area += area;
+        let samples = &result.stresses[index].samples;
         for component in 0..3 {
-            average[component] += area * result.stresses[index].stress[component];
+            let mean =
+                samples.iter().map(|s| s.stress[component]).sum::<f64>() / samples.len() as f64;
+            average[component] += area * mean;
         }
     }
 
@@ -112,25 +118,30 @@ fn periodic_patch_test_reproduces_uniform_strain() {
     let expected = d * nalgebra::Vector3::new(strain[0], strain[1], strain[2]);
 
     for stress in &result.stresses {
-        for component in 0..3 {
-            assert!(
-                (stress.stress[component] - expected[component]).abs() < 1e-9,
-                "element {} component {}: got {}, expected {}",
-                stress.element.0,
-                component,
-                stress.stress[component],
-                expected[component]
-            );
+        for sample in &stress.samples {
+            for component in 0..3 {
+                assert!(
+                    (sample.stress[component] - expected[component]).abs() < 1e-9,
+                    "element {} component {}: got {}, expected {}",
+                    stress.element.0,
+                    component,
+                    sample.stress[component],
+                    expected[component]
+                );
+            }
         }
     }
 
     // The patch test should reproduce the macro strain element by element,
     // not only the resulting stress.
     let dofs = DofMap::new(model.mesh.nodes.len());
-    for (index, triangle) in model.mesh.triangles.iter().enumerate() {
+    for (index, element) in model.mesh.elements.iter().enumerate() {
+        let Element::Tri3(triangle) = *element else {
+            panic!("test mesh is linear");
+        };
         let kernel = fem_solver::element::Tri3Kernel::new(
             index,
-            model.mesh.triangle_coords(*triangle),
+            model.mesh.node_coords(&triangle),
             &model.materials[0],
             &model.sections[0],
             model.plane_model,
@@ -238,8 +249,10 @@ fn periodic_boundary_survives_file_roundtrip() {
     let d = loaded_model.materials[0].d_matrix(loaded_model.plane_model);
     let expected = d * nalgebra::Vector3::new(strain[0], strain[1], strain[2]);
     for stress in &result.stresses {
-        for component in 0..3 {
-            assert!((stress.stress[component] - expected[component]).abs() < 1e-9);
+        for sample in &stress.samples {
+            for component in 0..3 {
+                assert!((sample.stress[component] - expected[component]).abs() < 1e-9);
+            }
         }
     }
 }
@@ -295,4 +308,91 @@ fn chain_of_links_is_applied_by_the_solver() {
     let ux = |node: NodeId| result.displacements[dofs.dof(node, 0).index()];
     assert!((ux(NodeId(1)) - ux(NodeId(0)) - 0.1).abs() < 1e-12);
     assert!((ux(NodeId(2)) - ux(NodeId(1)) - 0.2).abs() < 1e-12);
+}
+
+fn periodic_bc_by_coords(
+    mesh: &Mesh,
+    width: f64,
+    height: f64,
+    strain: [f64; 3],
+) -> BoundaryConditions {
+    let [exx, eyy, gxy] = strain;
+    let exy = 0.5 * gxy;
+    let dofs = DofMap::new(mesh.nodes.len());
+    let mut bc = BoundaryConditions::default();
+    let tol = 1e-9;
+
+    let find = |tx: f64, ty: f64| -> NodeId {
+        mesh.nodes
+            .iter()
+            .position(|n| (n.position[0] - tx).abs() < tol && (n.position[1] - ty).abs() < tol)
+            .map(|index| NodeId(index as u32))
+            .unwrap_or_else(|| panic!("missing node at ({tx}, {ty})"))
+    };
+
+    for (index, node) in mesh.nodes.iter().enumerate() {
+        let x = node.position[0];
+        let y = node.position[1];
+        let slave = NodeId(index as u32);
+        if (x - width).abs() < tol {
+            let master = find(0.0, y);
+            bc.add_link(dofs.dof(slave, 0), dofs.dof(master, 0), exx * width);
+            bc.add_link(dofs.dof(slave, 1), dofs.dof(master, 1), exy * width);
+        }
+        if (y - height).abs() < tol {
+            let master = find(x, 0.0);
+            bc.add_link(dofs.dof(slave, 0), dofs.dof(master, 0), exy * height);
+            bc.add_link(dofs.dof(slave, 1), dofs.dof(master, 1), eyy * height);
+        }
+    }
+
+    let origin = find(0.0, 0.0);
+    bc.set_prescribed(dofs.dof(origin, 0), 0.0);
+    bc.set_prescribed(dofs.dof(origin, 1), 0.0);
+    bc
+}
+
+#[test]
+fn tri6_periodic_patch_reproduces_uniform_strain() {
+    let (width, height) = (2.0, 1.0);
+    let mesh = rectangle_mesh(2, 1, width, height)
+        .promote_to_tri6()
+        .unwrap();
+    let model = Model::uniform(
+        mesh,
+        PlaneModel::PlaneStress,
+        Material::isotropic(1000.0, 0.3),
+    );
+    let strain = [1e-3, -4e-4, 2e-4];
+    let bc = periodic_bc_by_coords(&model.mesh, width, height, strain);
+
+    let result = solve(&model, &bc).unwrap();
+    let d = model.materials[0].d_matrix(model.plane_model);
+    let expected = d * nalgebra::Vector3::new(strain[0], strain[1], strain[2]);
+
+    for stress in &result.stresses {
+        assert_eq!(stress.samples.len(), 6);
+        for sample in &stress.samples {
+            for component in 0..3 {
+                assert!(
+                    (sample.stress[component] - expected[component]).abs() < 1e-9,
+                    "element {} component {component}: got {}, expected {}",
+                    stress.element.0,
+                    sample.stress[component],
+                    expected[component]
+                );
+            }
+        }
+    }
+
+    let exy = 0.5 * strain[2];
+    for (index, node) in model.mesh.nodes.iter().enumerate() {
+        let x = node.position[0];
+        let y = node.position[1];
+        let ux = strain[0] * x + exy * y;
+        let uy = exy * x + strain[1] * y;
+        assert!((result.displacements[index * 2] - ux).abs() < 1e-10);
+        assert!((result.displacements[index * 2 + 1] - uy).abs() < 1e-10);
+    }
+    assert!(result.max_residual < 1e-9);
 }
