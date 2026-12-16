@@ -74,6 +74,36 @@ impl FemApp {
             ui.small(
                 "二次化会为每条边插入共享中点节点；原有节点上的边界条件保留，结果需重新求解。",
             );
+
+            ui.separator();
+            ui.heading("显示");
+            let mut changed = false;
+            ui.horizontal(|ui| {
+                changed |= ui.checkbox(&mut self.show_edges, "网格边").changed();
+                changed |= ui.checkbox(&mut self.show_nodes, "节点").changed();
+            });
+            ui.horizontal(|ui| {
+                changed |= ui.checkbox(&mut self.show_constraints, "约束").changed();
+                changed |= ui.checkbox(&mut self.show_forces, "节点力").changed();
+            });
+            if self.result.is_some() {
+                ui.horizontal(|ui| {
+                    changed |= ui.checkbox(&mut self.show_stress, "应力云图").changed();
+                    changed |= ui.checkbox(&mut self.show_deformed, "变形").changed();
+                });
+                ui.horizontal(|ui| {
+                    ui.label("变形放大");
+                    changed |= ui
+                        .add_enabled(
+                            self.show_deformed,
+                            egui::DragValue::new(&mut self.deformation_scale).speed(0.1),
+                        )
+                        .changed();
+                });
+            }
+            if changed {
+                self.mark_dirty();
+            }
         }
 
         ui.separator();
@@ -303,20 +333,6 @@ impl FemApp {
             ui.label(format!("最大位移：{:.6e}", result.max_displacement));
             ui.label(format!("最大残差：{:.3e}", result.max_residual));
             ui.label(format!("最大 von Mises：{:.6e}", max_vm));
-        }
-
-        if self.result.is_some() {
-            let mut changed = false;
-            changed |= ui.checkbox(&mut self.show_deformed, "显示变形").changed();
-            ui.horizontal(|ui| {
-                ui.label("变形放大");
-                changed |= ui
-                    .add(egui::DragValue::new(&mut self.deformation_scale).speed(0.1))
-                    .changed();
-            });
-            if changed {
-                self.mark_dirty();
-            }
         }
     }
 }

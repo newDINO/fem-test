@@ -75,13 +75,37 @@ fn stress_color(t: f32) -> [f32; 4] {
     [r, g, b, 1.0]
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct RenderOptions {
+    pub show_edges: bool,
+    pub show_nodes: bool,
+    pub show_constraints: bool,
+    pub show_forces: bool,
+    pub show_stress: bool,
+    pub show_deformed: bool,
+    pub deformation_scale: f64,
+}
+
+impl Default for RenderOptions {
+    fn default() -> Self {
+        Self {
+            show_edges: true,
+            show_nodes: true,
+            show_constraints: true,
+            show_forces: true,
+            show_stress: true,
+            show_deformed: true,
+            deformation_scale: 1.0,
+        }
+    }
+}
+
 pub fn build_render_data(
     mesh: Option<&Mesh>,
     result: Option<&SolveResult>,
     bc: &BoundaryConditions,
     selected: &BTreeSet<NodeId>,
-    show_deformed: bool,
-    deformation_scale: f64,
+    options: RenderOptions,
 ) -> RenderData {
     let Some(mesh) = mesh else {
         return RenderData::default();
@@ -96,11 +120,11 @@ pub fn build_render_data(
 
     let position = |node: NodeId| -> [f64; 2] {
         let base = mesh.node_position(node);
-        if show_deformed {
+        if options.show_deformed {
             if let Some(result) = result {
                 [
-                    base[0] + deformation_scale * result.displacement(node, 0),
-                    base[1] + deformation_scale * result.displacement(node, 1),
+                    base[0] + options.deformation_scale * result.displacement(node, 0),
+                    base[1] + options.deformation_scale * result.displacement(node, 1),
                 ]
             } else {
                 base
@@ -110,17 +134,21 @@ pub fn build_render_data(
         }
     };
 
-    let stress_bounds = result.and_then(|result| {
-        let mut min = f64::INFINITY;
-        let mut max = f64::NEG_INFINITY;
-        for element in &result.stresses {
-            for sample in &element.samples {
-                min = min.min(sample.von_mises);
-                max = max.max(sample.von_mises);
+    let stress_bounds = if options.show_stress {
+        result.and_then(|result| {
+            let mut min = f64::INFINITY;
+            let mut max = f64::NEG_INFINITY;
+            for element in &result.stresses {
+                for sample in &element.samples {
+                    min = min.min(sample.von_mises);
+                    max = max.max(sample.von_mises);
+                }
             }
-        }
-        (min.is_finite() && max.is_finite()).then_some((min, max))
-    });
+            (min.is_finite() && max.is_finite()).then_some((min, max))
+        })
+    } else {
+        None
+    };
 
     let default_color = [0.70, 0.77, 0.84, 1.0];
     let color_for_vm = |vm: f64| -> [f32; 4] {
@@ -180,104 +208,115 @@ pub fn build_render_data(
     }
 
     let edge_color = [0.10, 0.14, 0.18, 0.9];
-    for edge in mesh.edges() {
-        push_line(
-            &mut out.lines,
-            position(edge[0]),
-            position(edge[1]),
-            edge_color,
-        );
+    if options.show_edges {
+        for edge in mesh.edges() {
+            push_line(
+                &mut out.lines,
+                position(edge[0]),
+                position(edge[1]),
+                edge_color,
+            );
+        }
     }
 
     // Node markers. They stay at the undeformed positions so that picking and
     // the original geometry remain stable while the filled shape deforms.
-    for (index, node) in mesh.nodes.iter().enumerate() {
-        let base = [node.position[0], node.position[1]];
-        let node_id = NodeId(index as u32);
-        let is_selected = selected.contains(&node_id);
-        let color = if is_selected {
-            [1.0, 0.86, 0.05, 1.0]
-        } else {
-            [0.20, 0.27, 0.34, 0.65]
-        };
-        let r = if is_selected { marker * 2.5 } else { marker };
-        push_line(
-            &mut out.lines,
-            [base[0] - r, base[1]],
-            [base[0] + r, base[1]],
-            color,
-        );
-        push_line(
-            &mut out.lines,
-            [base[0], base[1] - r],
-            [base[0], base[1] + r],
-            color,
-        );
+    if options.show_nodes || !selected.is_empty() {
+        for (index, node) in mesh.nodes.iter().enumerate() {
+            let base = [node.position[0], node.position[1]];
+            let node_id = NodeId(index as u32);
+            let is_selected = selected.contains(&node_id);
+            if !options.show_nodes && !is_selected {
+                continue;
+            }
+            let color = if is_selected {
+                [1.0, 0.86, 0.05, 1.0]
+            } else {
+                [0.20, 0.27, 0.34, 0.65]
+            };
+            let r = if is_selected { marker * 2.5 } else { marker };
+            push_line(
+                &mut out.lines,
+                [base[0] - r, base[1]],
+                [base[0] + r, base[1]],
+                color,
+            );
+            push_line(
+                &mut out.lines,
+                [base[0], base[1] - r],
+                [base[0], base[1] + r],
+                color,
+            );
+        }
     }
 
-    // Constraint markers: a diamond around every constrained node.
-    let mut constrained_nodes = BTreeSet::new();
-    for dof in bc.prescribed.keys() {
-        constrained_nodes.insert(dof.node());
-    }
-    for node in constrained_nodes {
-        let p = mesh.node_position(node);
-        let r = marker * 2.0;
-        let color = [0.98, 0.48, 0.08, 1.0];
-        let a = [p[0] - r, p[1]];
-        let b = [p[0], p[1] + r];
-        let c = [p[0] + r, p[1]];
-        let d = [p[0], p[1] - r];
-        push_line(&mut out.lines, a, b, color);
-        push_line(&mut out.lines, b, c, color);
-        push_line(&mut out.lines, c, d, color);
-        push_line(&mut out.lines, d, a, color);
+    if options.show_constraints {
+        // Constraint markers: a diamond around every constrained node.
+        let mut constrained_nodes = BTreeSet::new();
+        for dof in bc.prescribed.keys() {
+            constrained_nodes.insert(dof.node());
+        }
+        for node in constrained_nodes {
+            let p = mesh.node_position(node);
+            let r = marker * 2.0;
+            let color = [0.98, 0.48, 0.08, 1.0];
+            let a = [p[0] - r, p[1]];
+            let b = [p[0], p[1] + r];
+            let c = [p[0] + r, p[1]];
+            let d = [p[0], p[1] - r];
+            push_line(&mut out.lines, a, b, color);
+            push_line(&mut out.lines, b, c, color);
+            push_line(&mut out.lines, c, d, color);
+            push_line(&mut out.lines, d, a, color);
+        }
     }
 
     // Force arrows: sum the two DOF components at each node.
-    let mut nodal_forces: BTreeMap<NodeId, [f64; 2]> = BTreeMap::new();
-    for (&dof, &value) in &bc.forces {
-        if dof.component() < 2 {
-            nodal_forces.entry(dof.node()).or_insert([0.0; 2])[dof.component()] += value;
+    if options.show_forces {
+        let mut nodal_forces: BTreeMap<NodeId, [f64; 2]> = BTreeMap::new();
+        for (&dof, &value) in &bc.forces {
+            if dof.component() < 2 {
+                nodal_forces.entry(dof.node()).or_insert([0.0; 2])[dof.component()] += value;
+            }
         }
-    }
-    let max_force = nodal_forces
-        .values()
-        .map(|v| (v[0] * v[0] + v[1] * v[1]).sqrt())
-        .fold(0.0_f64, f64::max);
-    for (node, force) in nodal_forces {
-        let magnitude = (force[0] * force[0] + force[1] * force[1]).sqrt();
-        if magnitude <= 1e-30 || max_force <= 0.0 {
-            continue;
-        }
-        let p = mesh.node_position(node);
-        let dir = [force[0] / magnitude, force[1] / magnitude];
-        let length = (diag * 0.14 * magnitude / max_force).max(marker * 2.0);
-        let tip = [p[0] + dir[0] * length, p[1] + dir[1] * length];
-        let color = [0.92, 0.16, 0.10, 1.0];
-        push_line(&mut out.lines, p, tip, color);
+        let max_force = nodal_forces
+            .values()
+            .map(|v| (v[0] * v[0] + v[1] * v[1]).sqrt())
+            .fold(0.0_f64, f64::max);
+        for (node, force) in nodal_forces {
+            let magnitude = (force[0] * force[0] + force[1] * force[1]).sqrt();
+            if magnitude <= 1e-30 || max_force <= 0.0 {
+                continue;
+            }
+            let p = mesh.node_position(node);
+            let dir = [force[0] / magnitude, force[1] / magnitude];
+            let length = (diag * 0.14 * magnitude / max_force).max(marker * 2.0);
+            let tip = [p[0] + dir[0] * length, p[1] + dir[1] * length];
+            let color = [0.92, 0.16, 0.10, 1.0];
+            push_line(&mut out.lines, p, tip, color);
 
-        let head = (length * 0.25).clamp(marker * 1.5, length * 0.45);
-        let perp = [-dir[1], dir[0]];
-        let base = [tip[0] - dir[0] * head, tip[1] - dir[1] * head];
-        push_line(
-            &mut out.lines,
-            tip,
-            [
-                base[0] + perp[0] * head * 0.45,
-                base[1] + perp[1] * head * 0.45,
-            ],
-            color,
-        );
-        push_line(
-            &mut out.lines,
-            tip,
-            [
-                base[0] - perp[0] * head * 0.45,
-                base[1] - perp[1] * head * 0.45,
-            ],
-            color,
-        );
+            let head = (length * 0.25).clamp(marker * 1.5, length * 0.45);
+            let perp = [-dir[1], dir[0]];
+            let base = [tip[0] - dir[0] * head, tip[1] - dir[1] * head];
+            push_line(
+                &mut out.lines,
+                tip,
+                [
+                    base[0] + perp[0] * head * 0.45,
+                    base[1] + perp[1] * head * 0.45,
+                ],
+                color,
+            );
+            push_line(
+                &mut out.lines,
+                tip,
+                [
+                    base[0] - perp[0] * head * 0.45,
+                    base[1] - perp[1] * head * 0.45,
+                ],
+                color,
+            );
+        }
     }
 
     out

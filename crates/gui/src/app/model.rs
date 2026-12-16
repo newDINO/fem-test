@@ -4,7 +4,7 @@ use eframe::egui;
 use fem_solver::{BoundaryConditions, Mesh, SolveResult, solve};
 
 use crate::picking::pick_nodes_in_rect;
-use crate::renderer::build_render_data;
+use crate::renderer::{RenderOptions, build_render_data};
 
 use super::FemApp;
 
@@ -185,13 +185,21 @@ impl FemApp {
 
     pub(super) fn mark_dirty(&mut self) {
         self.render_revision = self.render_revision.wrapping_add(1);
+        let options = RenderOptions {
+            show_edges: self.show_edges,
+            show_nodes: self.show_nodes,
+            show_constraints: self.show_constraints,
+            show_forces: self.show_forces,
+            show_stress: self.show_stress,
+            show_deformed: self.show_deformed,
+            deformation_scale: self.deformation_scale,
+        };
         self.render_data = Arc::new(build_render_data(
             self.mesh.as_ref(),
             self.result.as_ref(),
             &self.bc,
             &self.selection,
-            self.show_deformed,
-            self.deformation_scale,
+            options,
         ));
     }
 
