@@ -1,0 +1,303 @@
+use eframe::egui;
+use fem_import::{StlImportOptions, load_stl_bytes};
+use fem_solver::{
+    BoundaryConditions, Material, Model, PlaneModel, Section, SectionAssignment, SectionId,
+};
+use fem_types::format::{self, File as ProjectFile, Results};
+
+use crate::platform::{self, FileRef, TaskOutcome};
+
+use super::FemApp;
+
+impl FemApp {
+    pub(super) fn start_file_task(&mut self, task: platform::FileTask) {
+        self.file_task = Some(task);
+        self.poll_file_task();
+    }
+
+    pub(super) fn poll_file_task(&mut self) {
+        let Some(outcome) = self.file_task.as_mut().and_then(|task| task.poll()) else {
+            return;
+        };
+        self.file_task = None;
+
+        match outcome {
+            TaskOutcome::Opened { file, bytes } => self.open_file(file, &bytes),
+            TaskOutcome::Saved { file } => {
+                self.project = Some(file.clone());
+                self.error = None;
+                self.status = format!("已保存到 {}", file.display());
+            }
+            TaskOutcome::Cancelled => {
+                self.status = "已取消文件操作".to_owned();
+            }
+            TaskOutcome::Failed(message) => {
+                self.error = Some(message);
+                self.status = "文件操作失败".to_owned();
+            }
+        }
+    }
+
+    pub(super) fn open_dialog(&mut self, ctx: &egui::Context) {
+        if self.file_task.is_some() {
+            self.status = "请等待当前文件任务完成".to_owned();
+            return;
+        }
+        self.error = None;
+        self.status = "正在打开文件…".to_owned();
+        let task = platform::open(ctx);
+        self.start_file_task(task);
+    }
+
+    pub(super) fn save(&mut self, ctx: &egui::Context, save_as: bool) {
+        if self.mesh.is_none() {
+            self.error = Some("没有可保存的网格".to_owned());
+            return;
+        }
+        if self.file_task.is_some() {
+            self.status = "请等待当前文件任务完成".to_owned();
+            return;
+        }
+
+        let Some(model) = self.build_model() else {
+            self.error = Some("没有可保存的网格".to_owned());
+            return;
+        };
+        let mut file = ProjectFile::from_model(model).with_boundary(self.bc.to_file());
+        if let Some(result) = &self.result {
+            file = file.with_results(Results::from_solve(result));
+        }
+
+        let bytes = match format::to_bytes(&file) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.error = Some(error.to_string());
+                self.status = "保存失败".to_owned();
+                return;
+            }
+        };
+
+        self.error = None;
+        self.status = "正在保存…".to_owned();
+        let task = platform::save(
+            ctx,
+            self.project.as_ref(),
+            save_as,
+            self.suggested_file_name(),
+            bytes,
+        );
+        self.start_file_task(task);
+    }
+
+    pub(super) fn suggested_file_name(&self) -> String {
+        if let Some(project) = &self.project {
+            return project.name().to_owned();
+        }
+        if let Some(source) = &self.stl_source {
+            let name = source.name();
+            let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+            return format!("{stem}.fem");
+        }
+        "project.fem".to_owned()
+    }
+
+    pub(super) fn open_file(&mut self, file: FileRef, bytes: &[u8]) {
+        self.show_stl_dialog = false;
+        let extension = std::path::Path::new(file.name())
+            .extension()
+            .and_then(|value| value.to_str())
+            .map(|value| value.to_ascii_lowercase());
+
+        match extension.as_deref() {
+            Some("fem") => self.load_fem(file, bytes),
+            Some("stl") => {
+                self.load_stl_source(file, bytes);
+                self.show_stl_dialog = self.error.is_none();
+            }
+            _ => {
+                self.error = Some(format!(
+                    "无法识别 {}：请选择 .fem 项目或 .stl 网格",
+                    file.display()
+                ));
+                self.status = "未加载文件".to_owned();
+            }
+        }
+    }
+
+    pub(super) fn load_stl_source(&mut self, source: FileRef, bytes: &[u8]) {
+        let options = StlImportOptions {
+            drop_axis: self.drop_axis,
+            weld_tolerance: None,
+        };
+        match load_stl_bytes(bytes, options) {
+            Ok((mesh, report)) => {
+                let node_count = mesh.nodes.len();
+                let element_count = mesh.elements.len();
+                let display = source.display();
+                self.mesh = Some(mesh);
+                self.report = Some(report);
+                self.ensure_material_library();
+                self.sections = vec![Section::default()];
+                self.section_index = 0;
+                self.element_sections = SectionAssignment::Uniform(SectionId(0));
+                self.bc = BoundaryConditions::default();
+                self.result = None;
+                self.selection.clear();
+                self.needs_fit = true;
+                self.stl_source = Some(source);
+                self.project = None;
+                self.error = None;
+                self.status =
+                    format!("已从 {display} 加载 {node_count} 个节点、{element_count} 个三角形");
+                self.sync_editor_from_selection();
+                self.mark_dirty();
+            }
+            Err(error) => {
+                self.error = Some(error.to_string());
+                self.status = "STL 加载失败".to_owned();
+            }
+        }
+    }
+
+    pub(super) fn reload_stl(&mut self) {
+        if let Some(source) = self.stl_source.clone() {
+            // Re-importing rebuilds the mesh, but the user may have already
+            // saved this model as a project; keep Ctrl+S pointing at that file.
+            let project = self.project.clone();
+            match source.read() {
+                Ok(bytes) => {
+                    self.load_stl_source(source, &bytes);
+                    if self.error.is_none() {
+                        self.project = project;
+                    }
+                }
+                Err(error) => {
+                    self.error = Some(error);
+                    self.status = "STL 重新读取失败".to_owned();
+                }
+            }
+        }
+    }
+
+    pub(super) fn load_fem(&mut self, source: FileRef, bytes: &[u8]) {
+        let display = source.display();
+        let file = match format::read_bytes(bytes) {
+            Ok(file) => file,
+            Err(error) => {
+                self.error = Some(error.to_string());
+                self.status = "项目文件读取失败".to_owned();
+                return;
+            }
+        };
+
+        let node_count = file.mesh.nodes.len();
+        let element_count = file.mesh.elements.len();
+
+        let model = match file.model() {
+            Ok(Some(model)) => model,
+            Ok(None) => Model::uniform(
+                file.mesh.clone(),
+                PlaneModel::PlaneStress,
+                Material::default(),
+            ),
+            Err(error) => {
+                self.error = Some(error.to_string());
+                self.status = "项目文件中的材料设置无效".to_owned();
+                return;
+            }
+        };
+
+        // A `.fem` file can come from an external generator, so validate the
+        // topology before handing it to the renderer (which indexes nodes
+        // directly).
+        if let Err(error) = model.mesh.validate() {
+            self.error = Some(error.to_string());
+            self.status = "项目文件中的网格无效".to_owned();
+            return;
+        }
+
+        let bc = match &file.boundary {
+            Some(boundary) => match BoundaryConditions::from_file(boundary, node_count) {
+                Ok(bc) => bc,
+                Err(error) => {
+                    self.error = Some(error.to_string());
+                    self.status = "项目文件中的边界条件无效".to_owned();
+                    return;
+                }
+            },
+            None => BoundaryConditions::default(),
+        };
+
+        let result = match &file.results {
+            Some(results) => match results.to_solve(&model) {
+                Ok(result) => Some(result),
+                Err(error) => {
+                    self.error = Some(error.to_string());
+                    self.status = "项目文件中的结果无效".to_owned();
+                    return;
+                }
+            },
+            None => None,
+        };
+
+        let deformation_scale = result
+            .as_ref()
+            .map(|result| Self::deformation_scale_for(&model.mesh, result));
+
+        let Model {
+            mesh,
+            plane_model,
+            materials,
+            sections,
+            element_sections,
+        } = model;
+        self.mesh = Some(mesh);
+        self.plane_model = plane_model;
+        self.materials = materials;
+        self.material_index = 0;
+        self.sections = sections;
+        self.section_index = 0;
+        self.element_sections = element_sections;
+        self.bc = bc;
+        self.result = result;
+        self.report = None;
+        self.selection.clear();
+        self.needs_fit = true;
+        self.stl_source = None;
+        self.project = Some(source);
+        if let Some(scale) = deformation_scale {
+            self.deformation_scale = scale;
+        }
+
+        self.error = None;
+        self.status = match &self.result {
+            Some(_) => {
+                format!("已打开 {display}：{node_count} 个节点、{element_count} 个单元（含结果）")
+            }
+            None => format!("已打开 {display}：{node_count} 个节点、{element_count} 个单元"),
+        };
+        self.sync_editor_from_selection();
+        self.mark_dirty();
+    }
+
+    pub(super) fn build_model(&self) -> Option<Model> {
+        self.mesh.clone().map(|mesh| Model {
+            mesh,
+            plane_model: self.plane_model,
+            materials: self.materials.clone(),
+            sections: self.sections.clone(),
+            element_sections: self.element_sections.clone(),
+        })
+    }
+
+    pub(super) fn ensure_material_library(&mut self) {
+        if self.materials.is_empty() {
+            self.materials.push(Material::default());
+        }
+        self.material_index = self.material_index.min(self.materials.len() - 1);
+        if self.sections.is_empty() {
+            self.sections.push(Section::default());
+        }
+        self.section_index = self.section_index.min(self.sections.len() - 1);
+    }
+}
