@@ -70,6 +70,7 @@ pub struct FemApp {
 
 impl FemApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        cc.egui_ctx.set_theme(egui::Theme::Light);
         let render_state = cc
             .wgpu_render_state
             .as_ref()
