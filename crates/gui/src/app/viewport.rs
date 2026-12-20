@@ -2,6 +2,7 @@ use eframe::egui;
 use eframe::egui_wgpu;
 use fem_solver::Mesh;
 
+use crate::camera::RotationMode;
 use crate::picking::pick_node;
 use crate::renderer::ViewportCallback;
 
@@ -39,7 +40,13 @@ impl FemApp {
         }
         if response.dragged_by(egui::PointerButton::Secondary) {
             if self.analysis.is_3d() {
-                self.camera.rotate(response.drag_delta());
+                let roll = self.camera.rotation_mode == RotationMode::Trackball
+                    && ui.input(|i| i.modifiers.shift);
+                if roll {
+                    self.camera.roll(response.drag_delta().x);
+                } else {
+                    self.camera.rotate(response.drag_delta());
+                }
                 self.mark_dirty();
             } else {
                 self.camera.pan(response.drag_delta());
@@ -135,7 +142,11 @@ impl FemApp {
         }
 
         let hint = if self.analysis.is_3d() {
-            "左键点击/拖拽框选节点 · Shift/Ctrl 追加 · 中键平移 · 右键旋转 · 滚轮缩放"
+            if self.camera.rotation_mode == RotationMode::Trackball {
+                "左键点击/拖拽框选节点 · Shift/Ctrl 追加 · 中键平移 · 右键旋转 · Shift+右键水平拖动滚转 · 滚轮缩放"
+            } else {
+                "左键点击/拖拽框选节点 · Shift/Ctrl 追加 · 中键平移 · 右键旋转 · 滚轮缩放"
+            }
         } else {
             "左键点击/拖拽框选节点 · Shift/Ctrl 追加 · 中键/右键平移 · 滚轮缩放"
         };

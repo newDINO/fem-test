@@ -205,7 +205,9 @@ impl RotationMode {
             Self::Orbit => {
                 "水平拖动绕世界 Z 轴旋转，垂直拖动绕相机右轴旋转；采用四元数，可越过极点"
             }
-            Self::Trackball => "绕相机自身的上/右轴自由旋转，可翻滚并越过极点；采用四元数",
+            Self::Trackball => {
+                "绕相机自身的上/右轴自由旋转，可翻滚并越过极点；按住 Shift 右键水平拖动绕视线滚转"
+            }
         }
     }
 }
@@ -406,6 +408,22 @@ impl Camera {
             *orientation = updated.normalized();
         }
     }
+
+    /// Roll around the current view direction (camera-local +Z). Only enabled
+    /// in trackball mode; horizontal drag controls the roll angle.
+    pub fn roll(&mut self, delta_x: f32) {
+        if self.rotation_mode != RotationMode::Trackball {
+            return;
+        }
+        let angle = -(delta_x as f64) * 0.01;
+        if !angle.is_finite() {
+            return;
+        }
+        if let CameraMode::Quaternion(orientation) = &mut self.mode {
+            *orientation =
+                (*orientation * Quat::from_axis_angle([0.0, 0.0, 1.0], angle)).normalized();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -568,5 +586,41 @@ mod tests {
                 assert_basis_valid(&camera.basis());
             }
         }
+    }
+    #[test]
+    fn trackball_roll_rotates_around_the_view_axis() {
+        let mut camera = quaternion_camera(Quat::IDENTITY, RotationMode::Trackball);
+        let degrees = 90.0_f64;
+        camera.roll((degrees.to_radians() / 0.01) as f32);
+        let basis = camera.basis();
+        assert_vec3_close(basis.right, [0.0, -1.0, 0.0], 1e-6);
+        assert_vec3_close(basis.up, [1.0, 0.0, 0.0], 1e-6);
+        assert_vec3_close(basis.eye, [0.0, 0.0, 1.0], 1e-6);
+        assert_basis_valid(&basis);
+    }
+
+    #[test]
+    fn roll_keeps_the_view_direction_in_an_arbitrary_orientation() {
+        let mut camera = quaternion_camera(Quat::IDENTITY, RotationMode::Trackball);
+        camera.rotate(egui::vec2(53.0, -31.0));
+        let before = camera.basis();
+        camera.roll(73.0);
+        let after = camera.basis();
+        assert_vec3_close(after.eye, before.eye, 1e-12);
+        assert_basis_valid(&after);
+    }
+
+    #[test]
+    fn roll_is_ignored_outside_trackball_mode() {
+        let mut orbit = Camera::orbital();
+        let orbit_before = orbit.mode;
+        orbit.roll(120.0);
+        assert_eq!(orbit.mode, orbit_before);
+
+        let mut planar = Camera::default();
+        let planar_before = planar.mode;
+        planar.roll(120.0);
+        assert_eq!(planar.mode, planar_before);
+        assert_basis_valid(&planar.basis());
     }
 }
