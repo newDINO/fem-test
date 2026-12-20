@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use eframe::egui;
-use fem_import::{DropAxis, ImportReport};
+use fem_import::{DropAxis, ImportReport, SolidImportReport, StlImportMode};
 use fem_solver::{
     Analysis, BoundaryConditions, ElementKind, Material, Mesh, NodeId, Section, SectionAssignment,
     SectionId, SolveResult,
@@ -45,12 +45,16 @@ fn mesh_summary(mesh: &Mesh) -> String {
 
 pub struct FemApp {
     drop_axis: DropAxis,
+    stl_mode: StlImportMode,
+    solid_interior_resolution: usize,
+    solid_min_quality: f64,
     stl_source: Option<FileRef>,
     project: Option<FileRef>,
     show_stl_dialog: bool,
     file_task: Option<platform::FileTask>,
     mesh: Option<Mesh>,
     report: Option<ImportReport>,
+    solid_report: Option<SolidImportReport>,
     analysis: Analysis,
     materials: Vec<Material>,
     material_index: usize,
@@ -99,12 +103,16 @@ impl FemApp {
 
         let mut app = Self {
             drop_axis: DropAxis::Z,
+            stl_mode: StlImportMode::Plane2D,
+            solid_interior_resolution: 0,
+            solid_min_quality: 0.0,
             stl_source: None,
             project: None,
             show_stl_dialog: false,
             file_task: None,
             mesh: None,
             report: None,
+            solid_report: None,
             analysis: Analysis::Solid3D,
             materials: vec![Material::default()],
             material_index: 0,

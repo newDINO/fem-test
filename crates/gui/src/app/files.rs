@@ -1,5 +1,8 @@
 use eframe::egui;
-use fem_import::{StlImportOptions, load_stl_bytes};
+use fem_import::{
+    ImportError, SolidImportOptions, SolidImportReport, StlImportMode, StlImportOptions,
+    TetrahedralizationOptions, load_stl_bytes, load_stl_solid_bytes_with_tetra_options,
+};
 use fem_solver::{
     Analysis, BoundaryConditions, DofMap, Material, Model, NodeId, PlaneModel, Section,
     SectionAssignment, SectionId,
@@ -175,6 +178,7 @@ impl FemApp {
         self.bc = bc;
         self.result = None;
         self.report = None;
+        self.solid_report = None;
         self.selection.clear();
         self.needs_fit = true;
         self.stl_source = None;
@@ -196,40 +200,124 @@ impl FemApp {
     }
 
     pub(super) fn load_stl_source(&mut self, source: FileRef, bytes: &[u8]) {
-        let options = StlImportOptions {
+        // Auto-detect on open: planar sheets keep the existing 2D importer;
+        // everything else is tried as a closed solid with the simple
+        // incremental Delaunay tetrahedralizer.
+        let plane_options = StlImportOptions {
             drop_axis: self.drop_axis,
             weld_tolerance: None,
         };
-        match load_stl_bytes(bytes, options) {
-            Ok((mesh, report)) => {
-                let node_count = mesh.nodes.len();
-                let element_count = mesh.elements.len();
-                let display = source.display();
-                self.mesh = Some(mesh);
-                self.analysis = Analysis::Plane(PlaneModel::PlaneStress);
-                self.report = Some(report);
-                self.ensure_material_library();
-                self.sections = vec![Section::default()];
-                self.section_index = 0;
-                self.element_sections = SectionAssignment::Uniform(SectionId(0));
-                self.bc = BoundaryConditions::default();
-                self.result = None;
-                self.selection.clear();
-                self.needs_fit = true;
-                self.camera.set_planar();
-                self.stl_source = Some(source);
-                self.project = None;
-                self.error = None;
-                self.status =
-                    format!("已从 {display} 加载 {node_count} 个节点、{element_count} 个三角形");
-                self.sync_editor_from_selection();
-                self.mark_dirty();
+        match load_stl_bytes(bytes, plane_options) {
+            Ok((mesh, report)) => self.apply_plane_stl(source, mesh, report),
+            Err(ImportError::NonPlanar(_)) => {
+                self.load_stl_source_with_mode(source, bytes, StlImportMode::Solid3D);
             }
-            Err(error) => {
-                self.error = Some(error.to_string());
-                self.status = "STL 加载失败".to_owned();
+            Err(error) => self.fail_stl_import(error),
+        }
+    }
+
+    fn load_stl_source_with_mode(&mut self, source: FileRef, bytes: &[u8], mode: StlImportMode) {
+        self.stl_mode = mode;
+        match mode {
+            StlImportMode::Plane2D => {
+                let options = StlImportOptions {
+                    drop_axis: self.drop_axis,
+                    weld_tolerance: None,
+                };
+                match load_stl_bytes(bytes, options) {
+                    Ok((mesh, report)) => self.apply_plane_stl(source, mesh, report),
+                    Err(error) => self.fail_stl_import(error),
+                }
+            }
+            StlImportMode::Solid3D => {
+                let tetra_options = TetrahedralizationOptions {
+                    interior_resolution: self.solid_interior_resolution,
+                    min_quality: self.solid_min_quality,
+                };
+                match load_stl_solid_bytes_with_tetra_options(
+                    bytes,
+                    SolidImportOptions::default(),
+                    &tetra_options,
+                ) {
+                    Ok((mesh, report)) => self.apply_solid_stl(source, mesh, report),
+                    Err(error) => self.fail_stl_import(error),
+                }
             }
         }
+    }
+
+    fn apply_plane_stl(
+        &mut self,
+        source: FileRef,
+        mesh: fem_solver::Mesh,
+        report: fem_import::ImportReport,
+    ) {
+        let node_count = mesh.nodes.len();
+        let element_count = mesh.elements.len();
+        let display = source.display();
+        self.stl_mode = StlImportMode::Plane2D;
+        self.mesh = Some(mesh);
+        self.analysis = Analysis::Plane(PlaneModel::PlaneStress);
+        self.report = Some(report);
+        self.solid_report = None;
+        self.ensure_material_library();
+        self.sections = vec![Section::default()];
+        self.section_index = 0;
+        self.element_sections = SectionAssignment::Uniform(SectionId(0));
+        self.bc = BoundaryConditions::default();
+        self.result = None;
+        self.selection.clear();
+        self.needs_fit = true;
+        self.camera.set_planar();
+        self.stl_source = Some(source);
+        self.project = None;
+        self.error = None;
+        self.status = format!("已从 {display} 加载 {node_count} 个节点、{element_count} 个三角形");
+        self.sync_editor_from_selection();
+        self.mark_dirty();
+    }
+
+    fn apply_solid_stl(
+        &mut self,
+        source: FileRef,
+        mesh: fem_solver::Mesh,
+        report: SolidImportReport,
+    ) {
+        let node_count = mesh.nodes.len();
+        let element_count = mesh.elements.len();
+        let conforming = report.surface_conforming;
+        let display = source.display();
+        self.stl_mode = StlImportMode::Solid3D;
+        self.mesh = Some(mesh);
+        self.analysis = Analysis::Solid3D;
+        self.report = None;
+        self.solid_report = Some(report);
+        self.ensure_material_library();
+        self.sections = vec![Section::default()];
+        self.section_index = 0;
+        self.element_sections = SectionAssignment::Uniform(SectionId(0));
+        self.bc = BoundaryConditions::default();
+        self.result = None;
+        self.selection.clear();
+        self.needs_fit = true;
+        self.camera.set_orbital_default();
+        self.stl_source = Some(source);
+        self.project = None;
+        self.error = None;
+        self.status = if conforming {
+            format!("已从 {display} 四面体化：{node_count} 个节点、{element_count} 个 Tet4 单元")
+        } else {
+            format!(
+                "已从 {display} 四面体化：{node_count} 个节点、{element_count} 个 Tet4 单元（近似边界）"
+            )
+        };
+        self.sync_editor_from_selection();
+        self.mark_dirty();
+    }
+
+    fn fail_stl_import(&mut self, error: ImportError) {
+        self.error = Some(error.to_string());
+        self.status = "STL 导入失败".to_owned();
     }
 
     pub(super) fn reload_stl(&mut self) {
@@ -237,9 +325,10 @@ impl FemApp {
             // Re-importing rebuilds the mesh, but the user may have already
             // saved this model as a project; keep Ctrl+S pointing at that file.
             let project = self.project.clone();
+            let mode = self.stl_mode;
             match source.read() {
                 Ok(bytes) => {
-                    self.load_stl_source(source, &bytes);
+                    self.load_stl_source_with_mode(source, &bytes, mode);
                     if self.error.is_none() {
                         self.project = project;
                     }
@@ -339,6 +428,7 @@ impl FemApp {
         self.bc = bc;
         self.result = result;
         self.report = None;
+        self.solid_report = None;
         self.selection.clear();
         self.needs_fit = true;
         if analysis.is_3d() {

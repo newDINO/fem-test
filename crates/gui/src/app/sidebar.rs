@@ -29,7 +29,7 @@ impl FemApp {
         ui.horizontal(|ui| {
             if ui
                 .add_enabled(!busy, egui::Button::new("打开…"))
-                .on_hover_text("打开 .fem 项目或 .stl 平面网格（Ctrl/Cmd+O），也可直接拖入窗口")
+                .on_hover_text("打开 .fem 项目、2D 平面 STL 或 3D 封闭实体 STL（Ctrl/Cmd+O），也可直接拖入窗口")
                 .clicked()
             {
                 self.open_dialog(ui.ctx());
