@@ -59,12 +59,163 @@ impl ViewBasis {
     }
 }
 
+/// Rotation from the camera-local frame (x = right, y = up, z = eye) to world
+/// coordinates, stored as a unit quaternion.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Quat {
+    pub w: f64,
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+}
+
+impl Quat {
+    pub const IDENTITY: Self = Self {
+        w: 1.0,
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+    };
+
+    pub fn from_axis_angle(axis: [f64; 3], angle: f64) -> Self {
+        let axis = normalize(axis);
+        let half = 0.5 * angle;
+        let s = half.sin();
+        Self {
+            w: half.cos(),
+            x: axis[0] * s,
+            y: axis[1] * s,
+            z: axis[2] * s,
+        }
+        .normalized()
+    }
+
+    fn from_basis(right: [f64; 3], up: [f64; 3], eye: [f64; 3]) -> Self {
+        let m00 = right[0];
+        let m01 = up[0];
+        let m02 = eye[0];
+        let m10 = right[1];
+        let m11 = up[1];
+        let m12 = eye[1];
+        let m20 = right[2];
+        let m21 = up[2];
+        let m22 = eye[2];
+        let trace = m00 + m11 + m22;
+        let q = if trace > 0.0 {
+            let s = (trace + 1.0).sqrt() * 2.0;
+            Self {
+                w: 0.25 * s,
+                x: (m21 - m12) / s,
+                y: (m02 - m20) / s,
+                z: (m10 - m01) / s,
+            }
+        } else if m00 > m11 && m00 > m22 {
+            let s = (1.0 + m00 - m11 - m22).sqrt() * 2.0;
+            Self {
+                w: (m21 - m12) / s,
+                x: 0.25 * s,
+                y: (m01 + m10) / s,
+                z: (m02 + m20) / s,
+            }
+        } else if m11 > m22 {
+            let s = (1.0 + m11 - m00 - m22).sqrt() * 2.0;
+            Self {
+                w: (m02 - m20) / s,
+                x: (m01 + m10) / s,
+                y: 0.25 * s,
+                z: (m12 + m21) / s,
+            }
+        } else {
+            let s = (1.0 + m22 - m00 - m11).sqrt() * 2.0;
+            Self {
+                w: (m10 - m01) / s,
+                x: (m02 + m20) / s,
+                y: (m12 + m21) / s,
+                z: 0.25 * s,
+            }
+        };
+        q.normalized()
+    }
+
+    fn normalized(self) -> Self {
+        let len = (self.w * self.w + self.x * self.x + self.y * self.y + self.z * self.z).sqrt();
+        if !len.is_finite() || len <= 1e-30 {
+            Self::IDENTITY
+        } else {
+            Self {
+                w: self.w / len,
+                x: self.x / len,
+                y: self.y / len,
+                z: self.z / len,
+            }
+        }
+    }
+
+    fn rotate(self, v: [f64; 3]) -> [f64; 3] {
+        let q = [self.x, self.y, self.z];
+        let t = cross(q, v);
+        let t = [2.0 * t[0], 2.0 * t[1], 2.0 * t[2]];
+        let q_cross_t = cross(q, t);
+        [
+            v[0] + self.w * t[0] + q_cross_t[0],
+            v[1] + self.w * t[1] + q_cross_t[1],
+            v[2] + self.w * t[2] + q_cross_t[2],
+        ]
+    }
+}
+
+impl std::ops::Mul for Quat {
+    type Output = Self;
+
+    fn mul(self, rhs: Self) -> Self::Output {
+        Self {
+            w: self.w * rhs.w - self.x * rhs.x - self.y * rhs.y - self.z * rhs.z,
+            x: self.w * rhs.x + self.x * rhs.w + self.y * rhs.z - self.z * rhs.y,
+            y: self.w * rhs.y - self.x * rhs.z + self.y * rhs.w + self.z * rhs.x,
+            z: self.w * rhs.z + self.x * rhs.y - self.y * rhs.x + self.z * rhs.w,
+        }
+    }
+}
+
+/// How right-drag input is mapped to a 3D rotation. Both modes store the
+/// orientation as a quaternion, so neither has a gimbal-lock singularity or an
+/// elevation clamp.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RotationMode {
+    /// Horizontal drag yaws around world +Z; vertical drag pitches around the
+    /// camera's right axis. The view can cross the poles.
+    Orbit,
+    /// Both drag axes rotate around the camera's local up/right axes, allowing
+    /// arbitrary roll and free trackball rotation.
+    Trackball,
+}
+
+impl RotationMode {
+    pub const ALL: [Self; 2] = [Self::Orbit, Self::Trackball];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Orbit => "轨道（世界 Z 轴）",
+            Self::Trackball => "轨迹球（自由旋转）",
+        }
+    }
+
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::Orbit => {
+                "水平拖动绕世界 Z 轴旋转，垂直拖动绕相机右轴旋转；采用四元数，可越过极点"
+            }
+            Self::Trackball => "绕相机自身的上/右轴自由旋转，可翻滚并越过极点；采用四元数",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum CameraMode {
     /// Look down +Z at the XY plane; matches the 2D workflow.
     Planar,
-    /// Orbit around the target using an azimuth and elevation in radians.
-    Orbit { yaw: f64, elevation: f64 },
+    /// 3D orientation stored as a unit quaternion.
+    Quaternion(Quat),
 }
 
 /// Orthographic camera for both planar and 3D views.
@@ -74,6 +225,7 @@ pub struct Camera {
     /// Screen pixels per world unit.
     pub scale: f64,
     pub mode: CameraMode,
+    pub rotation_mode: RotationMode,
 }
 
 impl Default for Camera {
@@ -82,8 +234,21 @@ impl Default for Camera {
             target: [0.0, 0.0, 0.0],
             scale: 50.0,
             mode: CameraMode::Planar,
+            rotation_mode: RotationMode::Orbit,
         }
     }
+}
+
+fn default_orientation() -> Quat {
+    let yaw = -55.0_f64.to_radians();
+    let elevation = 30.0_f64.to_radians();
+    let ce = elevation.cos();
+    let se = elevation.sin();
+    let eye = [ce * yaw.cos(), ce * yaw.sin(), se];
+    let forward = [-eye[0], -eye[1], -eye[2]];
+    let right = normalize(cross(forward, [0.0, 0.0, 1.0]));
+    let up = normalize(cross(right, forward));
+    Quat::from_basis(right, up, eye)
 }
 
 impl Camera {
@@ -91,10 +256,8 @@ impl Camera {
         Self {
             target: [0.0, 0.0, 0.0],
             scale: 50.0,
-            mode: CameraMode::Orbit {
-                yaw: -55.0_f64.to_radians(),
-                elevation: 30.0_f64.to_radians(),
-            },
+            mode: CameraMode::Quaternion(default_orientation()),
+            rotation_mode: RotationMode::Orbit,
         }
     }
 
@@ -104,10 +267,7 @@ impl Camera {
 
     pub fn set_orbital_default(&mut self) {
         if matches!(self.mode, CameraMode::Planar) {
-            self.mode = CameraMode::Orbit {
-                yaw: -55.0_f64.to_radians(),
-                elevation: 30.0_f64.to_radians(),
-            };
+            self.mode = CameraMode::Quaternion(default_orientation());
         }
     }
 
@@ -115,19 +275,18 @@ impl Camera {
         matches!(self.mode, CameraMode::Planar)
     }
 
+    pub fn set_rotation_mode(&mut self, mode: RotationMode) {
+        self.rotation_mode = mode;
+    }
+
     pub fn basis(&self) -> ViewBasis {
         let (right, up, eye) = match self.mode {
             CameraMode::Planar => ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
-            CameraMode::Orbit { yaw, elevation } => {
-                let ce = elevation.cos();
-                let se = elevation.sin();
-                let eye = [ce * yaw.cos(), ce * yaw.sin(), se];
-                let forward = [-eye[0], -eye[1], -eye[2]];
-                let world_up = [0.0, 0.0, 1.0];
-                let right = normalize(cross(forward, world_up));
-                let up = normalize(cross(right, forward));
-                (right, up, eye)
-            }
+            CameraMode::Quaternion(orientation) => (
+                orientation.rotate([1.0, 0.0, 0.0]),
+                orientation.rotate([0.0, 1.0, 0.0]),
+                orientation.rotate([0.0, 0.0, 1.0]),
+            ),
         };
         ViewBasis {
             target: self.target,
@@ -225,10 +384,26 @@ impl Camera {
         }
     }
 
-    pub fn orbit(&mut self, delta: egui::Vec2) {
-        if let CameraMode::Orbit { yaw, elevation } = &mut self.mode {
-            *yaw -= delta.x as f64 * 0.01;
-            *elevation = (*elevation + delta.y as f64 * 0.01).clamp(-1.5, 1.5);
+    pub fn rotate(&mut self, delta: egui::Vec2) {
+        let dx = delta.x as f64 * 0.01;
+        let dy = delta.y as f64 * 0.01;
+        if !dx.is_finite() || !dy.is_finite() {
+            return;
+        }
+        let rotation_mode = self.rotation_mode;
+        if let CameraMode::Quaternion(orientation) = &mut self.mode {
+            let pitch = Quat::from_axis_angle([1.0, 0.0, 0.0], -dy);
+            let updated = match rotation_mode {
+                RotationMode::Orbit => {
+                    let yaw = Quat::from_axis_angle([0.0, 0.0, 1.0], -dx);
+                    yaw * *orientation * pitch
+                }
+                RotationMode::Trackball => {
+                    let yaw = Quat::from_axis_angle([0.0, 1.0, 0.0], -dx);
+                    *orientation * yaw * pitch
+                }
+            };
+            *orientation = updated.normalized();
         }
     }
 }
@@ -247,6 +422,7 @@ mod tests {
             target: [0.0; 3],
             scale: 10.0,
             mode: CameraMode::Planar,
+            rotation_mode: RotationMode::Orbit,
         };
         let above = camera.world_to_screen([0.0, 1.0, 0.0], viewport());
         let below = camera.world_to_screen([0.0, -1.0, 0.0], viewport());
@@ -261,6 +437,7 @@ mod tests {
             target: [0.0; 3],
             scale: 10.0,
             mode: CameraMode::Planar,
+            rotation_mode: RotationMode::Orbit,
         };
         let before = camera.world_to_screen([0.0, 0.0, 0.0], viewport());
         let drag = egui::vec2(5.0, 7.0);
@@ -276,6 +453,7 @@ mod tests {
             target: [1.0, 2.0, 0.0],
             scale: 10.0,
             mode: CameraMode::Planar,
+            rotation_mode: RotationMode::Orbit,
         };
         let cursor = egui::pos2(123.0, 45.0);
         let before = camera.screen_to_plane(cursor, viewport());
@@ -303,5 +481,92 @@ mod tests {
         let a = camera.world_to_screen(p, viewport());
         let b = camera.world_to_screen(along_eye, viewport());
         assert!((a.x - b.x).abs() < 1e-4 && (a.y - b.y).abs() < 1e-4);
+    }
+    fn assert_vec3_close(actual: [f64; 3], expected: [f64; 3], eps: f64) {
+        for i in 0..3 {
+            assert!(
+                (actual[i] - expected[i]).abs() < eps,
+                "component {i}: actual {actual:?}, expected {expected:?}"
+            );
+        }
+    }
+
+    fn assert_basis_valid(basis: &ViewBasis) {
+        for v in [basis.right, basis.up, basis.eye] {
+            assert!((dot(v, v) - 1.0).abs() < 1e-12);
+        }
+        assert!(dot(basis.right, basis.up).abs() < 1e-12);
+        assert!(dot(basis.right, basis.eye).abs() < 1e-12);
+        assert!(dot(basis.up, basis.eye).abs() < 1e-12);
+        let handed = cross(basis.right, basis.up);
+        assert_vec3_close(handed, basis.eye, 1e-12);
+    }
+
+    fn quaternion_camera(orientation: Quat, rotation_mode: RotationMode) -> Camera {
+        Camera {
+            target: [0.0; 3],
+            scale: 50.0,
+            mode: CameraMode::Quaternion(orientation),
+            rotation_mode,
+        }
+    }
+
+    #[test]
+    fn orbital_default_matches_legacy_yaw_and_elevation() {
+        let basis = Camera::orbital().basis();
+        let yaw = -55.0_f64.to_radians();
+        let elevation = 30.0_f64.to_radians();
+        let ce = elevation.cos();
+        let se = elevation.sin();
+        assert_vec3_close(basis.eye, [ce * yaw.cos(), ce * yaw.sin(), se], 1e-12);
+        assert_vec3_close(basis.right, [-yaw.sin(), yaw.cos(), 0.0], 1e-12);
+        assert_vec3_close(basis.up, [-se * yaw.cos(), -se * yaw.sin(), ce], 1e-12);
+        assert_basis_valid(&basis);
+    }
+
+    #[test]
+    fn orbit_rotation_can_cross_the_pole_without_an_elevation_clamp() {
+        let mut camera = Camera::orbital();
+        // Starting at 30 degrees elevation, a vertical drag raises the camera
+        // to 110 degrees, crossing straight over +Z.
+        let drag_degrees = 80.0_f64;
+        camera.rotate(egui::vec2(0.0, (drag_degrees.to_radians() / 0.01) as f32));
+        let basis = camera.basis();
+        let yaw = -55.0_f64.to_radians();
+        let elevation = 110.0_f64.to_radians();
+        let ce = elevation.cos();
+        let se = elevation.sin();
+        assert_vec3_close(basis.eye, [ce * yaw.cos(), ce * yaw.sin(), se], 1e-6);
+        assert_basis_valid(&basis);
+    }
+
+    #[test]
+    fn trackball_rotation_is_quaternion_based_and_allows_roll() {
+        let mut camera = quaternion_camera(Quat::IDENTITY, RotationMode::Trackball);
+        camera.rotate(egui::vec2(0.0, (std::f64::consts::FRAC_PI_2 / 0.01) as f32));
+        camera.rotate(egui::vec2((std::f64::consts::FRAC_PI_2 / 0.01) as f32, 0.0));
+        let basis = camera.basis();
+        assert_vec3_close(basis.right, [0.0, 1.0, 0.0], 1e-6);
+        assert_vec3_close(basis.up, [0.0, 0.0, -1.0], 1e-6);
+        assert_vec3_close(basis.eye, [-1.0, 0.0, 0.0], 1e-6);
+        assert_basis_valid(&basis);
+    }
+
+    #[test]
+    fn repeated_rotation_stays_orthonormal_in_both_modes() {
+        let deltas = [
+            egui::vec2(37.0, -21.0),
+            egui::vec2(-83.0, 64.0),
+            egui::vec2(120.0, 250.0),
+            egui::vec2(-15.0, -310.0),
+        ];
+        for rotation_mode in RotationMode::ALL {
+            let mut camera = Camera::orbital();
+            camera.set_rotation_mode(rotation_mode);
+            for step in 0..500 {
+                camera.rotate(deltas[step % deltas.len()]);
+                assert_basis_valid(&camera.basis());
+            }
+        }
     }
 }

@@ -14,7 +14,7 @@ use fem_solver::{
     SectionId, SolveResult,
 };
 
-use crate::camera::Camera;
+use crate::camera::{Camera, RotationMode};
 use crate::platform::{self, FileRef};
 use crate::renderer::{RenderData, ViewportGpu};
 
@@ -190,6 +190,22 @@ impl eframe::App for FemApp {
                 ui.heading("FEM Prototype");
                 if ui.button("适应视图").clicked() {
                     self.fit_view();
+                }
+                if self.analysis.is_3d() {
+                    ui.separator();
+                    let mut rotation_mode = self.camera.rotation_mode;
+                    let response = egui::ComboBox::from_id_salt("camera_rotation_mode")
+                        .selected_text(format!("旋转：{}", rotation_mode.label()))
+                        .show_ui(ui, |ui| {
+                            for mode in RotationMode::ALL {
+                                ui.selectable_value(&mut rotation_mode, mode, mode.label());
+                            }
+                        })
+                        .response;
+                    let _ = response.on_hover_text(rotation_mode.description());
+                    if rotation_mode != self.camera.rotation_mode {
+                        self.camera.set_rotation_mode(rotation_mode);
+                    }
                 }
                 if ui.button("清除选择").clicked() {
                     self.selection.clear();

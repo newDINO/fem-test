@@ -39,7 +39,7 @@ impl FemApp {
         }
         if response.dragged_by(egui::PointerButton::Secondary) {
             if self.analysis.is_3d() {
-                self.camera.orbit(response.drag_delta());
+                self.camera.rotate(response.drag_delta());
                 self.mark_dirty();
             } else {
                 self.camera.pan(response.drag_delta());

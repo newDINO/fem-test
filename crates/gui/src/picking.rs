@@ -99,6 +99,7 @@ mod tests {
             target: [0.0; 3],
             scale: 10.0,
             mode: crate::camera::CameraMode::Planar,
+            rotation_mode: crate::camera::RotationMode::Orbit,
         }
     }
 
