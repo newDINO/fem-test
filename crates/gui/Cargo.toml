@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 fem-import = { path = "../import" }
+fem-meshgen = { path = "../meshgen" }
 fem-solver = { path = "../solver" }
 fem-types = { path = "../types" }
 bytemuck = { version = "1", features = ["derive"] }

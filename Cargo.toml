@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/types", "crates/import", "crates/solver", "crates/gui", "crates/web"]
+members = ["crates/types", "crates/import", "crates/meshgen", "crates/solver", "crates/gui", "crates/web"]
 default-members = ["crates/types", "crates/import", "crates/solver", "crates/gui"]
 resolver = "3"
 

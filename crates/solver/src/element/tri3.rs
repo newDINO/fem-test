@@ -1,7 +1,7 @@
 use nalgebra::{Matrix3, SMatrix, SVector};
 
 use crate::error::FemError;
-use crate::material::{Material, MaterialExt, PlaneModel, Section, SectionExt};
+use crate::material::{Analysis, Material, MaterialExt, Section, SectionExt};
 use crate::mesh::MeshError;
 use crate::result::StressValue;
 
@@ -14,17 +14,24 @@ pub struct Tri3Kernel {
     pub area: f64,
     pub b: Tri3BMatrix,
     pub d: Matrix3<f64>,
+    plane_model: crate::material::PlaneModel,
+    material: Material,
     thickness_factor: f64,
 }
 
 impl Tri3Kernel {
     pub fn new(
         element_index: usize,
-        coords: [[f64; 2]; 3],
+        coords: [[f64; 3]; 3],
         material: &Material,
         section: &Section,
-        plane_model: PlaneModel,
+        analysis: Analysis,
     ) -> Result<Self, FemError> {
+        let Some(plane_model) = analysis.plane_model() else {
+            return Err(FemError::AnalysisMismatch(
+                "a triangle element requires a plane analysis".to_owned(),
+            ));
+        };
         let a = coords[0];
         let b = coords[1];
         let c = coords[2];
@@ -68,12 +75,14 @@ impl Tri3Kernel {
             y1 - y2,
         ) * inv_two_area;
 
-        let d = material.d_matrix(plane_model);
+        let d = material.d_matrix_plane(plane_model);
         let thickness_factor = section.thickness_factor(plane_model);
         Ok(Self {
             area,
             b: bmat,
             d,
+            plane_model,
+            material: *material,
             thickness_factor,
         })
     }
@@ -87,12 +96,25 @@ impl Tri3Kernel {
         self.d * self.b * local_displacement
     }
 
+    fn full_stress(&self, in_plane: SVector<f64, 3>) -> [f64; 6] {
+        let stress = [
+            in_plane[0],
+            in_plane[1],
+            self.material
+                .sigma_z(self.plane_model, [in_plane[0], in_plane[1], in_plane[2]]),
+            in_plane[2],
+            0.0,
+            0.0,
+        ];
+        stress
+    }
+
     /// The constant stress is reported once at the reference centroid.
     pub fn stress_samples(&self, local_displacement: &SVector<f64, 6>) -> Vec<StressValue> {
-        let stress = self.stress(local_displacement);
+        let stress = self.full_stress(self.stress(local_displacement));
         vec![StressValue {
-            local: [1.0 / 3.0, 1.0 / 3.0],
-            stress: [stress[0], stress[1], stress[2]],
+            local: [1.0 / 3.0, 1.0 / 3.0, 0.0],
+            stress,
         }]
     }
 }

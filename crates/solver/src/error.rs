@@ -15,4 +15,6 @@ pub enum FemError {
     SingularMatrix(String),
     #[error("invalid input: {0}")]
     InvalidInput(String),
+    #[error("element and analysis mismatch: {0}")]
+    AnalysisMismatch(String),
 }

@@ -1,9 +1,12 @@
 struct Uniforms {
-    center: vec2<f32>,
+    center: vec3<f32>,
     scale: f32,
-    _pad0: f32,
+    right: vec3<f32>,
+    _pad1: f32,
+    up: vec3<f32>,
+    _pad2: f32,
     viewport: vec2<f32>,
-    _pad1: vec2<f32>,
+    _pad3: vec2<f32>,
 };
 
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
@@ -20,11 +23,15 @@ struct VertexOutput {
 
 @vertex
 fn vs_main(in: VertexInput) -> VertexOutput {
-    let relative = in.position.xy - uniforms.center;
+    let relative = in.position - uniforms.center;
+    let camera = vec2<f32>(
+        dot(relative, uniforms.right),
+        dot(relative, uniforms.up),
+    ) * uniforms.scale;
     // Clip space has +Y up. egui screen coordinates have +Y down, so the
-    // flip lives only in `Camera2d::world_to_screen`; doing it here as well
+    // flip lives only in `ViewBasis::world_to_screen`; doing it here as well
     // would mirror the mesh relative to picking and panning.
-    let ndc = (relative * uniforms.scale) / (uniforms.viewport * 0.5);
+    let ndc = camera / (uniforms.viewport * 0.5);
 
     var out: VertexOutput;
     out.clip_position = vec4<f32>(ndc, 0.0, 1.0);

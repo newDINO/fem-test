@@ -5,15 +5,15 @@
 //! field rather than a binary header:
 //!
 //! ```text
-//! { "version": 1, "mesh": { ... }, ... }
+//! { "version": 3, "mesh": { ... }, ... }
 //! ```
 //!
 //! A reader checks `version` after decoding; a file with an incompatible
 //! version is rejected instead of being reinterpreted. Unknown fields are
 //! ignored, so adding an optional field does not need a version bump.
 //!
-//! The format is still under active development: it stays at version 1 even
-//! while fields change, and only stable formats will get migration code.
+//! The format is still under active development and only stable formats will
+//! get migration code.
 
 use std::io::{Read, Write};
 #[cfg(not(target_family = "wasm"))]
@@ -21,17 +21,17 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Model, PlaneModel};
+use crate::model::{Analysis, Model};
 use crate::result::von_mises_stress;
 use crate::section::{Section, SectionAssignment};
 use crate::{
     ElemId, ElementStress, Material, Mesh, NodeId, SolveResult, StressSample, StressValue,
 };
 
-pub const VERSION: u16 = 2;
+pub const VERSION: u16 = 3;
 
 /// A file. The mesh is always present; the analysis fields form one unit:
-/// either all of `plane_model`, `materials`, `sections` and
+/// either all of `analysis`, `materials`, `sections` and
 /// `element_sections` are present (a complete model), or none of them are (a
 /// mesh-only file).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -42,7 +42,7 @@ pub struct File {
     pub version: u16,
     pub mesh: Mesh,
     #[serde(default)]
-    pub plane_model: Option<PlaneModel>,
+    pub analysis: Option<Analysis>,
     #[serde(default)]
     pub materials: Vec<Material>,
     #[serde(default)]
@@ -61,7 +61,7 @@ impl File {
         Self {
             version: VERSION,
             mesh,
-            plane_model: None,
+            analysis: None,
             materials: Vec::new(),
             sections: Vec::new(),
             element_sections: None,
@@ -73,7 +73,7 @@ impl File {
     pub fn from_model(model: Model) -> Self {
         let Model {
             mesh,
-            plane_model,
+            analysis,
             materials,
             sections,
             element_sections,
@@ -81,7 +81,7 @@ impl File {
         Self {
             version: VERSION,
             mesh,
-            plane_model: Some(plane_model),
+            analysis: Some(analysis),
             materials,
             sections,
             element_sections: Some(element_sections),
@@ -103,7 +103,7 @@ impl File {
     /// Build the complete analysis model. Returns `Ok(None)` for a mesh-only
     /// file; a partially specified analysis section is an error.
     pub fn model(&self) -> Result<Option<Model>, FormatError> {
-        let has_analysis = self.plane_model.is_some()
+        let has_analysis = self.analysis.is_some()
             || !self.materials.is_empty()
             || !self.sections.is_empty()
             || self.element_sections.is_some();
@@ -111,14 +111,14 @@ impl File {
             return Ok(None);
         }
 
-        let Some(plane_model) = self.plane_model else {
+        let Some(analysis) = self.analysis else {
             return Err(FormatError::InvalidModel(
-                "plane model is missing (materials are present)".to_owned(),
+                "analysis type is missing (materials are present)".to_owned(),
             ));
         };
         if self.materials.is_empty() {
             return Err(FormatError::InvalidModel(
-                "material library is empty (plane model is present)".to_owned(),
+                "material library is empty (analysis type is present)".to_owned(),
             ));
         }
         if self.sections.is_empty() {
@@ -134,7 +134,7 @@ impl File {
 
         let model = Model {
             mesh: self.mesh.clone(),
-            plane_model,
+            analysis,
             materials: self.materials.clone(),
             sections: self.sections.clone(),
             element_sections: element_sections.clone(),
@@ -148,9 +148,9 @@ impl File {
 
 /// Boundary conditions stored in node terms, not in solver DOF indices.
 ///
-/// `component` is `0 = Ux`, `1 = Uy`, `2 = Uz`. The current 2D solver rejects
-/// component 2 when the file is loaded, but keeping the component in the file
-/// means a future 3D solver does not have to change the format.
+/// `component` is `0 = Ux`, `1 = Uy`, `2 = Uz`. When loading a model the
+/// solver checks the component against the analysis' DOFs per node, so a 2D
+/// model rejects `Uz` while a 3D model accepts it without changing the format.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DofValue {
     pub node: NodeId,
@@ -191,17 +191,19 @@ pub struct Boundary {
 }
 
 /// Node-major and element-major arrays. Derived values such as von Mises
-/// stress, `sigma_z` and the maximum displacement are recomputed on load.
+/// stress, plane-strain `sigma_z` and the maximum displacement are recomputed
+/// on load.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Results {
-    /// `displacements[i] = [ux, uy]` for node `i`.
-    pub displacements: Vec<[f64; 2]>,
-    /// `reactions[i] = [rx, ry]` for node `i`, when stored.
+    /// `displacements[i] = [ux, uy, uz]` for node `i`; the z component is
+    /// zero for two-dimensional analyses.
+    pub displacements: Vec<[f64; 3]>,
+    /// `reactions[i] = [rx, ry, rz]` for node `i`, when stored.
     #[serde(default)]
-    pub reactions: Option<Vec<[f64; 2]>>,
+    pub reactions: Option<Vec<[f64; 3]>>,
     /// Per-element stress samples. Each element entry stores one or more
-    /// samples in its reference triangle; linear triangles typically have one
-    /// constant sample, quadratic triangles have one sample per local node.
+    /// samples in its reference element; constant-strain elements have one
+    /// sample, quadratic triangles have one sample per local node.
     pub stresses: Vec<Vec<StressValue>>,
     /// Diagnostic only; cannot be derived from the displacement field.
     #[serde(default)]
@@ -210,8 +212,21 @@ pub struct Results {
 
 impl Results {
     pub fn from_solve(result: &SolveResult) -> Self {
-        let displacements = result.displacements.as_chunks::<2>().0.to_vec();
-        let reactions = result.reactions.as_chunks::<2>().0.to_vec();
+        fn node_values(values: &[f64], dofs_per_node: usize) -> Vec<[f64; 3]> {
+            values
+                .chunks_exact(dofs_per_node)
+                .map(|chunk| {
+                    [
+                        chunk[0],
+                        chunk.get(1).copied().unwrap_or(0.0),
+                        chunk.get(2).copied().unwrap_or(0.0),
+                    ]
+                })
+                .collect()
+        }
+
+        let displacements = node_values(&result.displacements, result.dofs_per_node);
+        let reactions = node_values(&result.reactions, result.dofs_per_node);
         let stresses = result
             .stresses
             .iter()
@@ -237,6 +252,7 @@ impl Results {
 
     pub fn to_solve(&self, model: &Model) -> Result<SolveResult, FormatError> {
         let mesh = &model.mesh;
+        let dofs_per_node = model.analysis.dofs_per_node();
 
         if self.displacements.len() != mesh.nodes.len() {
             return Err(FormatError::InvalidResult(format!(
@@ -256,7 +272,11 @@ impl Results {
             .validate_sections()
             .map_err(|error| FormatError::InvalidModel(error.to_string()))?;
 
-        let displacements = self.displacements.iter().flatten().copied().collect();
+        let displacements = self
+            .displacements
+            .iter()
+            .flat_map(|value| value[..dofs_per_node].iter().copied())
+            .collect();
         let reactions = match &self.reactions {
             Some(values) => {
                 if values.len() != mesh.nodes.len() {
@@ -266,9 +286,12 @@ impl Results {
                         mesh.nodes.len()
                     )));
                 }
-                values.iter().flatten().copied().collect()
+                values
+                    .iter()
+                    .flat_map(|value| value[..dofs_per_node].iter().copied())
+                    .collect()
             }
-            None => vec![0.0; mesh.nodes.len() * 2],
+            None => vec![0.0; mesh.nodes.len() * dofs_per_node],
         };
 
         let mut stresses = Vec::with_capacity(self.stresses.len());
@@ -294,13 +317,17 @@ impl Results {
                         "element {index} contains a non-finite stress sample"
                     )));
                 }
-                let [sx, sy, txy] = sample.stress;
-                let sigma_z = material.sigma_z(model.plane_model, sample.stress);
+                let mut stress = sample.stress;
+                if let Some(plane_model) = model.analysis.plane_model() {
+                    // Plane strain sigma_z is derived rather than independent
+                    // input, so recompute it when loading a file.
+                    stress[2] = material.sigma_z(plane_model, [stress[0], stress[1], stress[3]]);
+                }
+                let von_mises = von_mises_stress(stress);
                 resolved.push(StressSample {
                     local: sample.local,
-                    stress: sample.stress,
-                    sigma_z,
-                    von_mises: von_mises_stress(sx, sy, txy, sigma_z),
+                    stress,
+                    von_mises,
                 });
             }
             stresses.push(ElementStress {
@@ -312,12 +339,19 @@ impl Results {
         let max_displacement = self
             .displacements
             .iter()
-            .map(|d| d[0].hypot(d[1]))
+            .map(|d| {
+                d[..dofs_per_node]
+                    .iter()
+                    .map(|value| value * value)
+                    .sum::<f64>()
+                    .sqrt()
+            })
             .fold(0.0, f64::max);
 
         Ok(SolveResult {
             displacements,
             reactions,
+            dofs_per_node,
             stresses,
             max_displacement,
             max_residual: self.max_residual.unwrap_or(0.0),

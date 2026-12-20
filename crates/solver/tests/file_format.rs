@@ -1,6 +1,6 @@
 use fem_solver::{
-    BoundaryConditions, DofId, FemError, Material, MaterialId, Model, Node, NodeId, PlaneModel,
-    Section, SectionAssignment, SectionId, solve,
+    Analysis, BoundaryConditions, DofId, DofMap, FemError, Material, MaterialId, Model, Node,
+    NodeId, PlaneModel, Section, SectionAssignment, SectionId, solve,
 };
 use fem_types::format::{self, Boundary, DofLink, DofRef, DofValue, Results};
 use fem_types::{Element, Mesh};
@@ -60,8 +60,9 @@ fn mesh_file_roundtrip_solves() {
     let result = solve(&loaded_model, &bc).unwrap();
     assert!(result.max_displacement > 0.0);
 
+    let dofs = DofMap::from_analysis(loaded_model.mesh.nodes.len(), loaded_model.analysis);
     let result_file = format::File::from_model(loaded_model)
-        .with_boundary(bc.to_file())
+        .with_boundary(bc.to_file(&dofs))
         .with_results(Results::from_solve(&result));
 
     let decoded = format::read_bytes(&encode(&result_file)).unwrap();
@@ -110,7 +111,7 @@ fn per_element_assignment_roundtrip() {
 #[test]
 fn rejects_malformed_model_sections() {
     let mut file = format::File::new(rectangle_mesh(1, 1, 1.0, 1.0));
-    file.plane_model = Some(PlaneModel::PlaneStress);
+    file.analysis = Some(Analysis::Plane(PlaneModel::PlaneStress));
     assert!(matches!(
         file.model().unwrap_err(),
         format::FormatError::InvalidModel(_)
@@ -142,12 +143,15 @@ fn boundary_conditions_roundtrip() {
     bc.set_force(DofId(5), -2.0);
     bc.add_link(DofId(7), DofId(1), 0.125);
 
-    let boundary = bc.to_file();
+    let dofs = DofMap::new(6, 2);
+    let boundary = bc.to_file(&dofs);
     assert_eq!(boundary.prescribed.len(), 2);
     assert_eq!(boundary.forces.len(), 1);
     assert_eq!(boundary.links.len(), 1);
 
-    let restored = BoundaryConditions::from_file(&boundary, 6).unwrap();
+    let restored =
+        BoundaryConditions::from_file(&boundary, 6, Analysis::Plane(PlaneModel::PlaneStress))
+            .unwrap();
     assert_eq!(restored.prescribed, bc.prescribed);
     assert_eq!(restored.forces, bc.forces);
     assert_eq!(restored.links, bc.links);
@@ -165,7 +169,8 @@ fn rejects_out_of_range_boundary_entries() {
         links: Vec::new(),
     };
     assert!(matches!(
-        BoundaryConditions::from_file(&bad_component, 6).unwrap_err(),
+        BoundaryConditions::from_file(&bad_component, 6, Analysis::Plane(PlaneModel::PlaneStress))
+            .unwrap_err(),
         FemError::InvalidInput(_)
     ));
 
@@ -179,7 +184,8 @@ fn rejects_out_of_range_boundary_entries() {
         links: Vec::new(),
     };
     assert!(matches!(
-        BoundaryConditions::from_file(&bad_node, 6).unwrap_err(),
+        BoundaryConditions::from_file(&bad_node, 6, Analysis::Plane(PlaneModel::PlaneStress))
+            .unwrap_err(),
         FemError::InvalidInput(_)
     ));
 
@@ -199,7 +205,62 @@ fn rejects_out_of_range_boundary_entries() {
         }],
     };
     assert!(matches!(
-        BoundaryConditions::from_file(&bad_link, 6).unwrap_err(),
+        BoundaryConditions::from_file(&bad_link, 6, Analysis::Plane(PlaneModel::PlaneStress))
+            .unwrap_err(),
         FemError::InvalidInput(_)
     ));
+}
+
+#[test]
+fn tet4_model_with_uz_boundary_and_results_roundtrips() {
+    let mesh = fem_meshgen::structured_box_tet4(2, 1, 1, [2.0, 1.0, 1.0]);
+    let model = Model::uniform(mesh, Analysis::Solid3D, Material::isotropic(1000.0, 0.3));
+    let dofs = DofMap::from_analysis(model.mesh.nodes.len(), model.analysis);
+    let mut bc = BoundaryConditions::default();
+    let mut right = Vec::new();
+    for (index, node) in model.mesh.nodes.iter().enumerate() {
+        let id = NodeId(index as u32);
+        if node.position[0].abs() < 1e-12 {
+            for component in 0..3 {
+                bc.set_prescribed(dofs.dof(id, component), 0.0);
+            }
+        }
+        if (node.position[0] - 2.0).abs() < 1e-12 {
+            right.push(id);
+        }
+    }
+    for &id in &right {
+        bc.set_force(dofs.dof(id, 2), -1.0 / right.len() as f64);
+    }
+
+    let result = solve(&model, &bc).unwrap();
+    assert_eq!(result.dofs_per_node, 3);
+    let file = format::File::from_model(model.clone())
+        .with_boundary(bc.to_file(&dofs))
+        .with_results(Results::from_solve(&result));
+    let decoded = format::read_bytes(&encode(&file)).unwrap();
+    let loaded_model = decoded.model().unwrap().unwrap();
+    assert_eq!(loaded_model, model);
+    let loaded_bc = BoundaryConditions::from_file(
+        decoded.boundary.as_ref().unwrap(),
+        loaded_model.mesh.nodes.len(),
+        loaded_model.analysis,
+    )
+    .unwrap();
+    assert_eq!(loaded_bc.prescribed, bc.prescribed);
+    assert_eq!(loaded_bc.forces, bc.forces);
+    assert_eq!(loaded_bc.links, bc.links);
+
+    let rebuilt = decoded
+        .results
+        .as_ref()
+        .unwrap()
+        .to_solve(&loaded_model)
+        .unwrap();
+    assert_eq!(rebuilt.dofs_per_node, 3);
+    assert!((rebuilt.max_displacement - result.max_displacement).abs() < 1e-15);
+    assert!((rebuilt.max_von_mises() - result.max_von_mises()).abs() < 1e-12);
+
+    let resolved_again = solve(&loaded_model, &loaded_bc).unwrap();
+    assert!((resolved_again.max_displacement - result.max_displacement).abs() < 1e-12);
 }

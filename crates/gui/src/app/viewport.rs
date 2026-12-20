@@ -34,10 +34,16 @@ impl FemApp {
             self.needs_fit = false;
         }
 
-        if response.dragged_by(egui::PointerButton::Middle)
-            || response.dragged_by(egui::PointerButton::Secondary)
-        {
+        if response.dragged_by(egui::PointerButton::Middle) {
             self.camera.pan(response.drag_delta());
+        }
+        if response.dragged_by(egui::PointerButton::Secondary) {
+            if self.analysis.is_3d() {
+                self.camera.orbit(response.drag_delta());
+                self.mark_dirty();
+            } else {
+                self.camera.pan(response.drag_delta());
+            }
         }
 
         if response.hovered() {
@@ -102,11 +108,11 @@ impl FemApp {
 
         self.cursor_world = response
             .hover_pos()
-            .map(|p| self.camera.screen_to_world(p, rect));
+            .map(|p| self.camera.screen_to_plane(p, rect));
 
         let callback = ViewportCallback {
             data: self.render_data.clone(),
-            camera: self.camera,
+            view: self.camera.basis(),
             viewport: [rect.width(), rect.height()],
             revision: self.render_revision,
         };
@@ -128,10 +134,15 @@ impl FemApp {
             }
         }
 
+        let hint = if self.analysis.is_3d() {
+            "左键点击/拖拽框选节点 · Shift/Ctrl 追加 · 中键平移 · 右键旋转 · 滚轮缩放"
+        } else {
+            "左键点击/拖拽框选节点 · Shift/Ctrl 追加 · 中键/右键平移 · 滚轮缩放"
+        };
         ui.painter().text(
             rect.left_top() + egui::vec2(12.0, 10.0),
             egui::Align2::LEFT_TOP,
-            "左键点击/拖拽框选节点 · Shift/Ctrl 追加 · 中键/右键平移 · 滚轮缩放",
+            hint,
             egui::FontId::proportional(12.0),
             egui::Color32::from_gray(120),
         );

@@ -10,25 +10,35 @@ use std::sync::Arc;
 use eframe::egui;
 use fem_import::{DropAxis, ImportReport};
 use fem_solver::{
-    BoundaryConditions, ElementKind, Material, Mesh, NodeId, PlaneModel, Section,
-    SectionAssignment, SectionId, SolveResult,
+    Analysis, BoundaryConditions, ElementKind, Material, Mesh, NodeId, Section, SectionAssignment,
+    SectionId, SolveResult,
 };
 
-use crate::camera::Camera2d;
+use crate::camera::Camera;
 use crate::platform::{self, FileRef};
 use crate::renderer::{RenderData, ViewportGpu};
 
 fn mesh_summary(mesh: &Mesh) -> String {
-    let tri3 = mesh.count_kind(ElementKind::Tri3);
-    let tri6 = mesh.count_kind(ElementKind::Tri6);
-    match (tri3, tri6) {
-        (n, 0) => format!("{} 节点 / {n} 个 Tri3 单元", mesh.nodes.len()),
-        (0, n) => format!("{} 节点 / {n} 个 Tri6 单元", mesh.nodes.len()),
-        (a, b) => format!(
-            "{} 节点 / {} 个单元（{a} 个 Tri3，{b} 个 Tri6）",
+    let mut counts = Vec::new();
+    for (kind, label) in [
+        (ElementKind::Tri3, "Tri3"),
+        (ElementKind::Tri6, "Tri6"),
+        (ElementKind::Tet4, "Tet4"),
+    ] {
+        let count = mesh.count_kind(kind);
+        if count > 0 {
+            counts.push(format!("{count} 个 {label}"));
+        }
+    }
+    if counts.is_empty() {
+        format!("{} 节点 / 0 个单元", mesh.nodes.len())
+    } else {
+        format!(
+            "{} 节点 / {} 个单元（{}）",
             mesh.nodes.len(),
-            mesh.elements.len()
-        ),
+            mesh.elements.len(),
+            counts.join("，")
+        )
     }
 }
 
@@ -40,7 +50,7 @@ pub struct FemApp {
     file_task: Option<platform::FileTask>,
     mesh: Option<Mesh>,
     report: Option<ImportReport>,
-    plane_model: PlaneModel,
+    analysis: Analysis,
     materials: Vec<Material>,
     material_index: usize,
     sections: Vec<Section>,
@@ -51,7 +61,7 @@ pub struct FemApp {
     selection: BTreeSet<NodeId>,
     box_select_origin: Option<egui::Pos2>,
     box_select_current: Option<egui::Pos2>,
-    camera: Camera2d,
+    camera: Camera,
     needs_fit: bool,
     show_edges: bool,
     show_nodes: bool,
@@ -62,7 +72,7 @@ pub struct FemApp {
     deformation_scale: f64,
     render_data: Arc<RenderData>,
     render_revision: u64,
-    cursor_world: Option<[f64; 2]>,
+    cursor_world: Option<[f64; 3]>,
     status: String,
     error: Option<String>,
     edit_constrain_x: bool,
@@ -71,6 +81,9 @@ pub struct FemApp {
     edit_uy: f64,
     edit_fx: f64,
     edit_fy: f64,
+    edit_constrain_z: bool,
+    edit_uz: f64,
+    edit_fz: f64,
 }
 
 impl FemApp {
@@ -91,7 +104,7 @@ impl FemApp {
             file_task: None,
             mesh: None,
             report: None,
-            plane_model: PlaneModel::PlaneStress,
+            analysis: Analysis::Solid3D,
             materials: vec![Material::default()],
             material_index: 0,
             sections: vec![Section::default()],
@@ -102,7 +115,7 @@ impl FemApp {
             selection: BTreeSet::new(),
             box_select_origin: None,
             box_select_current: None,
-            camera: Camera2d::default(),
+            camera: Camera::orbital(),
             needs_fit: true,
             show_edges: true,
             show_nodes: true,
@@ -122,12 +135,14 @@ impl FemApp {
             edit_uy: 0.0,
             edit_fx: 0.0,
             edit_fy: 0.0,
+            edit_constrain_z: false,
+            edit_uz: 0.0,
+            edit_fz: 0.0,
         };
 
-        // Embed the sample so the web build can start without a filesystem.
-        const SAMPLE_STL: &[u8] = include_bytes!("../../../assets/plate.stl");
-        let source = FileRef::embedded("plate.stl", SAMPLE_STL);
-        app.load_stl_source(source, SAMPLE_STL);
+        // A procedurally generated 3D cantilever is the built-in example; the
+        // STL plate remains available as the 2D example.
+        app.load_3d_example();
         app
     }
 }
@@ -163,7 +178,7 @@ impl eframe::App for FemApp {
 
         egui::Panel::top("top").show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.heading("FEM 2D Prototype");
+                ui.heading("FEM Prototype");
                 if ui.button("适应视图").clicked() {
                     self.fit_view();
                 }
@@ -186,7 +201,14 @@ impl eframe::App for FemApp {
                 }
                 ui.label("单位：无（保持单位一致）");
                 if let Some(p) = self.cursor_world {
-                    ui.label(format!("坐标 ({:.4}, {:.4})", p[0], p[1]));
+                    if self.analysis.dimension() == 2 {
+                        ui.label(format!("坐标 ({:.4}, {:.4})", p[0], p[1]));
+                    } else {
+                        ui.label(format!(
+                            "视图平面坐标 ({:.4}, {:.4}, {:.4})",
+                            p[0], p[1], p[2]
+                        ));
+                    }
                 }
                 if let Some(error) = &self.error {
                     ui.colored_label(egui::Color32::from_rgb(235, 90, 70), error);

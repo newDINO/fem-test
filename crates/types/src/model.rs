@@ -4,20 +4,58 @@ use crate::material::{Material, MaterialId};
 use crate::mesh::{ElemId, Mesh};
 use crate::section::{Section, SectionAssignment, SectionAssignmentError, SectionId};
 
-/// Plane stress vs plane strain is a property of the analysis, not of a single
-/// material, so it is stored once per model.
+/// Plane stress vs plane strain is a property of a two-dimensional analysis,
+/// not of a single material.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PlaneModel {
     PlaneStress,
     PlaneStrain,
 }
 
-/// A complete analysis model: geometry, the global plane assumption, the
+/// Top-level analysis type. The analysis determines the number of degrees of
+/// freedom per node and which element families are valid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Analysis {
+    Plane(PlaneModel),
+    Solid3D,
+}
+
+impl Analysis {
+    pub const fn dimension(self) -> usize {
+        match self {
+            Self::Plane(_) => 2,
+            Self::Solid3D => 3,
+        }
+    }
+
+    pub const fn dofs_per_node(self) -> usize {
+        self.dimension()
+    }
+
+    pub const fn plane_model(self) -> Option<PlaneModel> {
+        match self {
+            Self::Plane(plane_model) => Some(plane_model),
+            Self::Solid3D => None,
+        }
+    }
+
+    pub const fn is_3d(self) -> bool {
+        matches!(self, Self::Solid3D)
+    }
+}
+
+impl From<PlaneModel> for Analysis {
+    fn from(plane_model: PlaneModel) -> Self {
+        Self::Plane(plane_model)
+    }
+}
+
+/// A complete analysis model: geometry, the global analysis type, the
 /// material and section libraries, and the element-to-section assignment.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Model {
     pub mesh: Mesh,
-    pub plane_model: PlaneModel,
+    pub analysis: Analysis,
     /// Constitutive models.
     pub materials: Vec<Material>,
     /// Regions that reference a material and carry geometric properties such
@@ -29,10 +67,10 @@ pub struct Model {
 impl Model {
     /// One material and one default section (unit thickness) for the whole
     /// mesh.
-    pub fn uniform(mesh: Mesh, plane_model: PlaneModel, material: Material) -> Self {
+    pub fn uniform(mesh: Mesh, analysis: impl Into<Analysis>, material: Material) -> Self {
         Self {
             mesh,
-            plane_model,
+            analysis: analysis.into(),
             materials: vec![material],
             sections: vec![Section::default()],
             element_sections: SectionAssignment::Uniform(SectionId(0)),
@@ -40,7 +78,7 @@ impl Model {
     }
 
     /// Set the thickness of the first section, for the common single-section
-    /// model.
+    /// model. Ignored by 3D analyses.
     pub fn with_thickness(mut self, thickness: f64) -> Self {
         if let Some(section) = self.sections.first_mut() {
             section.thickness = thickness;

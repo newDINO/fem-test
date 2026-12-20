@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use eframe::egui;
-use fem_solver::{BoundaryConditions, Mesh, SolveResult, solve};
+use fem_solver::{BoundaryConditions, DofMap, Mesh, SolveResult, solve};
 
 use crate::picking::pick_nodes_in_rect;
 use crate::renderer::{RenderOptions, build_render_data};
@@ -9,6 +9,12 @@ use crate::renderer::{RenderOptions, build_render_data};
 use super::FemApp;
 
 impl FemApp {
+    pub(super) fn dof_map(&self) -> Option<DofMap> {
+        self.mesh
+            .as_ref()
+            .map(|mesh| DofMap::from_analysis(mesh.nodes.len(), self.analysis))
+    }
+
     pub(super) fn promote_mesh_to_tri6(&mut self) {
         let Some(mesh) = self.mesh.as_ref() else {
             return;
@@ -47,22 +53,44 @@ impl FemApp {
 
     pub(super) fn sync_editor_from_selection(&mut self) {
         let Some(&node) = self.selection.iter().next() else {
-            self.edit_constrain_x = false;
-            self.edit_constrain_y = false;
-            self.edit_ux = 0.0;
-            self.edit_uy = 0.0;
-            self.edit_fx = 0.0;
-            self.edit_fy = 0.0;
+            self.reset_editor_values();
             return;
         };
-        let dx = fem_solver::DofId(node.0 * 2);
-        let dy = fem_solver::DofId(node.0 * 2 + 1);
+        let Some(dofs) = self.dof_map() else {
+            self.reset_editor_values();
+            return;
+        };
+        let dx = dofs.dof(node, 0);
+        let dy = dofs.dof(node, 1);
         self.edit_constrain_x = self.bc.prescribed.contains_key(&dx);
         self.edit_constrain_y = self.bc.prescribed.contains_key(&dy);
         self.edit_ux = self.bc.prescribed.get(&dx).copied().unwrap_or(0.0);
         self.edit_uy = self.bc.prescribed.get(&dy).copied().unwrap_or(0.0);
         self.edit_fx = self.bc.forces.get(&dx).copied().unwrap_or(0.0);
         self.edit_fy = self.bc.forces.get(&dy).copied().unwrap_or(0.0);
+
+        if dofs.dofs_per_node() == 3 {
+            let dz = dofs.dof(node, 2);
+            self.edit_constrain_z = self.bc.prescribed.contains_key(&dz);
+            self.edit_uz = self.bc.prescribed.get(&dz).copied().unwrap_or(0.0);
+            self.edit_fz = self.bc.forces.get(&dz).copied().unwrap_or(0.0);
+        } else {
+            self.edit_constrain_z = false;
+            self.edit_uz = 0.0;
+            self.edit_fz = 0.0;
+        }
+    }
+
+    fn reset_editor_values(&mut self) {
+        self.edit_constrain_x = false;
+        self.edit_constrain_y = false;
+        self.edit_constrain_z = false;
+        self.edit_ux = 0.0;
+        self.edit_uy = 0.0;
+        self.edit_uz = 0.0;
+        self.edit_fx = 0.0;
+        self.edit_fy = 0.0;
+        self.edit_fz = 0.0;
     }
 
     pub(super) fn apply_constraints(&mut self) {
@@ -70,18 +98,29 @@ impl FemApp {
             self.error = Some("请先选择节点".to_owned());
             return;
         }
-        for &node in &self.selection {
-            let dx = fem_solver::DofId(node.0 * 2);
-            let dy = fem_solver::DofId(node.0 * 2 + 1);
-            if self.edit_constrain_x {
-                self.bc.set_prescribed(dx, self.edit_ux);
-            } else {
-                self.bc.clear_prescribed(dx);
-            }
-            if self.edit_constrain_y {
-                self.bc.set_prescribed(dy, self.edit_uy);
-            } else {
-                self.bc.clear_prescribed(dy);
+        let Some(dofs) = self.dof_map() else {
+            return;
+        };
+        let selected: Vec<_> = self.selection.iter().copied().collect();
+        let constrain_x = self.edit_constrain_x;
+        let constrain_y = self.edit_constrain_y;
+        let constrain_z = self.edit_constrain_z;
+        let (ux, uy, uz) = (self.edit_ux, self.edit_uy, self.edit_uz);
+        for node in selected {
+            for (component, constrained, value) in [
+                (0, constrain_x, ux),
+                (1, constrain_y, uy),
+                (2, constrain_z, uz),
+            ] {
+                if component >= dofs.dofs_per_node() {
+                    continue;
+                }
+                let dof = dofs.dof(node, component);
+                if constrained {
+                    self.bc.set_prescribed(dof, value);
+                } else {
+                    self.bc.clear_prescribed(dof);
+                }
             }
         }
         self.after_bc_change("约束已应用到选中节点");
@@ -92,43 +131,57 @@ impl FemApp {
             self.error = Some("请先选择节点".to_owned());
             return;
         }
-        for &node in &self.selection {
-            let dx = fem_solver::DofId(node.0 * 2);
-            let dy = fem_solver::DofId(node.0 * 2 + 1);
-            self.bc.set_force(dx, self.edit_fx);
-            self.bc.set_force(dy, self.edit_fy);
+        let Some(dofs) = self.dof_map() else {
+            return;
+        };
+        let selected: Vec<_> = self.selection.iter().copied().collect();
+        let (fx, fy, fz) = (self.edit_fx, self.edit_fy, self.edit_fz);
+        for node in selected {
+            for (component, value) in [(0, fx), (1, fy), (2, fz)] {
+                if component >= dofs.dofs_per_node() {
+                    continue;
+                }
+                self.bc.set_force(dofs.dof(node, component), value);
+            }
         }
         self.after_bc_change("节点力已应用到选中节点");
     }
 
     pub(super) fn clear_selected_constraints(&mut self) {
-        for &node in &self.selection {
-            self.bc.clear_prescribed(fem_solver::DofId(node.0 * 2));
-            self.bc.clear_prescribed(fem_solver::DofId(node.0 * 2 + 1));
+        let Some(dofs) = self.dof_map() else {
+            return;
+        };
+        let selected: Vec<_> = self.selection.iter().copied().collect();
+        for node in selected {
+            for dof in dofs.node_dofs(node) {
+                self.bc.clear_prescribed(dof);
+            }
         }
         self.edit_constrain_x = false;
         self.edit_constrain_y = false;
+        self.edit_constrain_z = false;
         self.after_bc_change("已清除选中节点的约束");
     }
 
     pub(super) fn clear_selected_forces(&mut self) {
-        for &node in &self.selection {
-            self.bc.clear_force(fem_solver::DofId(node.0 * 2));
-            self.bc.clear_force(fem_solver::DofId(node.0 * 2 + 1));
+        let Some(dofs) = self.dof_map() else {
+            return;
+        };
+        let selected: Vec<_> = self.selection.iter().copied().collect();
+        for node in selected {
+            for dof in dofs.node_dofs(node) {
+                self.bc.clear_force(dof);
+            }
         }
         self.edit_fx = 0.0;
         self.edit_fy = 0.0;
+        self.edit_fz = 0.0;
         self.after_bc_change("已清除选中节点的力");
     }
 
     pub(super) fn clear_all_bc(&mut self) {
         self.bc = BoundaryConditions::default();
-        self.edit_constrain_x = false;
-        self.edit_constrain_y = false;
-        self.edit_ux = 0.0;
-        self.edit_uy = 0.0;
-        self.edit_fx = 0.0;
-        self.edit_fy = 0.0;
+        self.reset_editor_values();
         self.after_bc_change("已清除全部边界条件");
     }
 
@@ -194,12 +247,14 @@ impl FemApp {
             show_deformed: self.show_deformed,
             deformation_scale: self.deformation_scale,
         };
+        let view = self.camera.basis();
         self.render_data = Arc::new(build_render_data(
             self.mesh.as_ref(),
             self.result.as_ref(),
             &self.bc,
             &self.selection,
             options,
+            &view,
         ));
     }
 

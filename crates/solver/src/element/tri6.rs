@@ -1,7 +1,7 @@
 use nalgebra::{Matrix3, SMatrix, SVector};
 
 use crate::error::FemError;
-use crate::material::{Material, MaterialExt, PlaneModel, Section, SectionExt};
+use crate::material::{Analysis, Material, MaterialExt, PlaneModel, Section, SectionExt};
 use crate::mesh::{MeshError, tri6_shape_derivatives};
 use crate::result::StressValue;
 
@@ -36,21 +36,30 @@ pub struct Tri6Kernel {
     element_index: usize,
     coords: [[f64; 2]; 6],
     pub d: Matrix3<f64>,
+    plane_model: PlaneModel,
+    material: Material,
     thickness_factor: f64,
 }
 
 impl Tri6Kernel {
     pub fn new(
         element_index: usize,
-        coords: [[f64; 2]; 6],
+        coords: [[f64; 3]; 6],
         material: &Material,
         section: &Section,
-        plane_model: PlaneModel,
+        analysis: Analysis,
     ) -> Result<Self, FemError> {
+        let Some(plane_model) = analysis.plane_model() else {
+            return Err(FemError::AnalysisMismatch(
+                "a quadratic triangle element requires a plane analysis".to_owned(),
+            ));
+        };
         let kernel = Self {
             element_index,
-            coords,
-            d: material.d_matrix(plane_model),
+            coords: coords.map(|p| [p[0], p[1]]),
+            d: material.d_matrix_plane(plane_model),
+            plane_model,
+            material: *material,
             thickness_factor: section.thickness_factor(plane_model),
         };
 
@@ -112,6 +121,18 @@ impl Tri6Kernel {
         Ok(k)
     }
 
+    fn full_stress(&self, in_plane: SVector<f64, 3>) -> [f64; 6] {
+        [
+            in_plane[0],
+            in_plane[1],
+            self.material
+                .sigma_z(self.plane_model, [in_plane[0], in_plane[1], in_plane[2]]),
+            in_plane[2],
+            0.0,
+            0.0,
+        ]
+    }
+
     /// Evaluate stress at each element node. For straight-sided T6 the stress
     /// field is linear, so these nodal samples fully describe it.
     pub fn stress_samples(
@@ -121,10 +142,10 @@ impl Tri6Kernel {
         let mut samples = Vec::with_capacity(6);
         for local in TRI6_NODE_LOCALS {
             let (bmat, _) = self.b_matrix(local[0], local[1])?;
-            let stress = self.d * bmat * local_displacement;
+            let stress = self.full_stress(self.d * bmat * local_displacement);
             samples.push(StressValue {
-                local,
-                stress: [stress[0], stress[1], stress[2]],
+                local: [local[0], local[1], 0.0],
+                stress,
             });
         }
         Ok(samples)

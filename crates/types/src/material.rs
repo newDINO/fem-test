@@ -19,7 +19,7 @@ impl MaterialId {
 pub enum Material {
     Isotropic(IsotropicMaterial),
     /// A general two-dimensional stiffness, for example from RVE
-    /// homogenization.
+    /// homogenization. Currently only valid for plane analyses.
     Anisotropic(AnisotropicMaterial),
 }
 

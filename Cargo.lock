@@ -830,6 +830,7 @@ dependencies = [
  "bytemuck",
  "eframe",
  "fem-import",
+ "fem-meshgen",
  "fem-solver",
  "fem-types",
  "rfd",
@@ -845,11 +846,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "fem-meshgen"
+version = "0.1.0"
+dependencies = [
+ "fem-types",
+]
+
+[[package]]
 name = "fem-solver"
 version = "0.1.0"
 dependencies = [
  "faer",
  "fem-import",
+ "fem-meshgen",
  "fem-types",
  "nalgebra",
  "thiserror 2.0.21",

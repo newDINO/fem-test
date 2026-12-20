@@ -1,20 +1,25 @@
-use nalgebra::Matrix3;
+use nalgebra::{Matrix3, Matrix6};
 
 pub use fem_types::material::{AnisotropicMaterial, IsotropicMaterial, Material, MaterialId};
-pub use fem_types::model::PlaneModel;
+pub use fem_types::model::{Analysis, PlaneModel};
 pub use fem_types::section::{Section, SectionAssignment, SectionId};
 
 use crate::error::FemError;
 
-/// Solver-side material behavior: validation errors and the plane elasticity
-/// matrix. The plain parameters live in `fem-types`.
+/// Solver-side material behavior: validation errors and plane/solid
+/// constitutive matrices. The plain parameters live in `fem-types`.
 pub trait MaterialExt {
-    fn validate(&self, plane_model: PlaneModel) -> Result<(), FemError>;
-    fn d_matrix(&self, plane_model: PlaneModel) -> Matrix3<f64>;
+    fn validate(&self, analysis: Analysis) -> Result<(), FemError>;
+    /// Plane stress / plane strain stiffness (`[sx, sy, txy] = D [ex, ey, gxy]`).
+    fn d_matrix_plane(&self, plane_model: PlaneModel) -> Matrix3<f64>;
+    /// Three-dimensional stiffness using Voigt order
+    /// `[ex, ey, ez, gxy, gyz, gzx]` and
+    /// `[sx, sy, sz, txy, tyz, tzx]`.
+    fn d_matrix_solid(&self) -> Result<Matrix6<f64>, FemError>;
 }
 
 impl MaterialExt for Material {
-    fn validate(&self, plane_model: PlaneModel) -> Result<(), FemError> {
+    fn validate(&self, analysis: Analysis) -> Result<(), FemError> {
         match self {
             Material::Isotropic(material) => {
                 if !material.youngs_modulus.is_finite() || material.youngs_modulus <= 0.0 {
@@ -33,6 +38,12 @@ impl MaterialExt for Material {
                 Ok(())
             }
             Material::Anisotropic(material) => {
+                let Some(plane_model) = analysis.plane_model() else {
+                    return Err(FemError::InvalidMaterial(
+                        "three-dimensional analysis currently supports only isotropic materials"
+                            .to_owned(),
+                    ));
+                };
                 if material.plane_model != plane_model {
                     return Err(FemError::InvalidMaterial(format!(
                         "anisotropic stiffness was defined for {:?} but the model uses {:?}",
@@ -44,7 +55,7 @@ impl MaterialExt for Material {
         }
     }
 
-    fn d_matrix(&self, plane_model: PlaneModel) -> Matrix3<f64> {
+    fn d_matrix_plane(&self, plane_model: PlaneModel) -> Matrix3<f64> {
         match self {
             Material::Isotropic(material) => {
                 let e = material.youngs_modulus;
@@ -86,6 +97,26 @@ impl MaterialExt for Material {
                     c[0][0], c[0][1], c[0][2], c[1][0], c[1][1], c[1][2], c[2][0], c[2][1], c[2][2],
                 )
             }
+        }
+    }
+
+    fn d_matrix_solid(&self) -> Result<Matrix6<f64>, FemError> {
+        match self {
+            Material::Isotropic(material) => {
+                let e = material.youngs_modulus;
+                let nu = material.poisson_ratio;
+                let lambda = e * nu / ((1.0 + nu) * (1.0 - 2.0 * nu));
+                let mu = e / (2.0 * (1.0 + nu));
+                let normal = lambda + 2.0 * mu;
+                Ok(Matrix6::new(
+                    normal, lambda, lambda, 0.0, 0.0, 0.0, lambda, normal, lambda, 0.0, 0.0, 0.0,
+                    lambda, lambda, normal, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, mu, 0.0, 0.0, 0.0, 0.0,
+                    0.0, 0.0, mu, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, mu,
+                ))
+            }
+            Material::Anisotropic(_) => Err(FemError::InvalidMaterial(
+                "three-dimensional analysis currently supports only isotropic materials".to_owned(),
+            )),
         }
     }
 }
@@ -139,15 +170,15 @@ fn validate_stiffness(material: &AnisotropicMaterial) -> Result<(), FemError> {
 }
 
 /// Solver-side section behavior: thickness validation and the factor used by
-/// the stiffness integral.
+/// the plane stiffness integral.
 pub trait SectionExt {
-    fn validate(&self, plane_model: PlaneModel) -> Result<(), FemError>;
+    fn validate(&self, analysis: Analysis) -> Result<(), FemError>;
     fn thickness_factor(&self, plane_model: PlaneModel) -> f64;
 }
 
 impl SectionExt for Section {
-    fn validate(&self, plane_model: PlaneModel) -> Result<(), FemError> {
-        if plane_model == PlaneModel::PlaneStress
+    fn validate(&self, analysis: Analysis) -> Result<(), FemError> {
+        if analysis.plane_model() == Some(PlaneModel::PlaneStress)
             && (!self.thickness.is_finite() || self.thickness <= 0.0)
         {
             return Err(FemError::InvalidMaterial(

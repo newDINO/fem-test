@@ -27,8 +27,6 @@ impl ElemId {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Node {
-    /// The first two components are used by the 2D solver. The third component
-    /// is kept so that the mesh type can grow into a 3D solver later.
     pub position: [f64; 3],
 }
 
@@ -37,19 +35,34 @@ pub struct Node {
 pub enum ElementKind {
     Tri3,
     Tri6,
+    Tet4,
+}
+
+impl ElementKind {
+    pub const fn dimension(self) -> usize {
+        match self {
+            Self::Tri3 | Self::Tri6 => 2,
+            Self::Tet4 => 3,
+        }
+    }
 }
 
 /// One finite element.
 ///
 /// Node ordering for [`Element::Tri6`]: the first three nodes are the vertices
 /// `(0, 1, 2)` and the last three nodes are the edge midpoints on edges
-/// `(0-1, 1-2, 2-0)`. Elements are stored in a single ordered list so that
-/// [`ElemId`], section assignments, results and rendering all share one index.
+/// `(0-1, 1-2, 2-0)`.
+///
+/// Node ordering for [`Element::Tet4`]: four vertices `(0, 1, 2, 3)`. A
+/// positive signed volume is `dot(p1 - p0, cross(p2 - p0, p3 - p0)) > 0`.
+/// Elements are stored in a single ordered list so that [`ElemId`], section
+/// assignments, results and rendering all share one index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Element {
     Tri3([NodeId; 3]),
     Tri6([NodeId; 6]),
+    Tet4([NodeId; 4]),
 }
 
 impl Element {
@@ -57,13 +70,19 @@ impl Element {
         match self {
             Self::Tri3(_) => ElementKind::Tri3,
             Self::Tri6(_) => ElementKind::Tri6,
+            Self::Tet4(_) => ElementKind::Tet4,
         }
+    }
+
+    pub const fn dimension(&self) -> usize {
+        self.kind().dimension()
     }
 
     pub const fn node_count(&self) -> usize {
         match self {
             Self::Tri3(_) => 3,
             Self::Tri6(_) => 6,
+            Self::Tet4(_) => 4,
         }
     }
 
@@ -71,22 +90,31 @@ impl Element {
         match self {
             Self::Tri3(nodes) => nodes,
             Self::Tri6(nodes) => nodes,
+            Self::Tet4(nodes) => nodes,
         }
     }
 
-    /// Return the two endpoint nodes and the optional midside node of each
-    /// triangle edge, in local edge order `(0-1, 1-2, 2-0)`.
-    pub fn edges(&self) -> [([NodeId; 2], Option<NodeId>); 3] {
+    /// Return the endpoint nodes and the optional midside node of each element
+    /// edge. Linear elements have `None` midside nodes.
+    pub fn edges(&self) -> Vec<([NodeId; 2], Option<NodeId>)> {
         match self {
-            Self::Tri3(nodes) => [
+            Self::Tri3(nodes) => vec![
                 ([nodes[0], nodes[1]], None),
                 ([nodes[1], nodes[2]], None),
                 ([nodes[2], nodes[0]], None),
             ],
-            Self::Tri6(nodes) => [
+            Self::Tri6(nodes) => vec![
                 ([nodes[0], nodes[1]], Some(nodes[3])),
                 ([nodes[1], nodes[2]], Some(nodes[4])),
                 ([nodes[2], nodes[0]], Some(nodes[5])),
+            ],
+            Self::Tet4(nodes) => vec![
+                ([nodes[0], nodes[1]], None),
+                ([nodes[1], nodes[2]], None),
+                ([nodes[2], nodes[0]], None),
+                ([nodes[0], nodes[3]], None),
+                ([nodes[1], nodes[3]], None),
+                ([nodes[2], nodes[3]], None),
             ],
         }
     }
@@ -99,41 +127,45 @@ pub struct Mesh {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Bounds2 {
-    pub min: [f64; 2],
-    pub max: [f64; 2],
+pub struct Bounds3 {
+    pub min: [f64; 3],
+    pub max: [f64; 3],
 }
 
-impl Bounds2 {
-    pub fn size(self) -> [f64; 2] {
-        [self.max[0] - self.min[0], self.max[1] - self.min[1]]
+impl Bounds3 {
+    pub fn size(self) -> [f64; 3] {
+        [
+            self.max[0] - self.min[0],
+            self.max[1] - self.min[1],
+            self.max[2] - self.min[2],
+        ]
     }
 
-    pub fn center(self) -> [f64; 2] {
+    pub fn center(self) -> [f64; 3] {
         [
             0.5 * (self.min[0] + self.max[0]),
             0.5 * (self.min[1] + self.max[1]),
+            0.5 * (self.min[2] + self.max[2]),
         ]
     }
 
     pub fn diagonal(self) -> f64 {
         let s = self.size();
-        (s[0] * s[0] + s[1] * s[1]).sqrt()
+        (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt()
     }
 }
 
 impl Mesh {
-    pub fn node_position(&self, node: NodeId) -> [f64; 2] {
-        let p = self.nodes[node.index()].position;
-        [p[0], p[1]]
+    pub fn node_position(&self, node: NodeId) -> [f64; 3] {
+        self.nodes[node.index()].position
     }
 
     /// Coordinates of a fixed-size node list in local node order.
-    pub fn node_coords<const N: usize>(&self, nodes: &[NodeId; N]) -> [[f64; 2]; N] {
+    pub fn node_coords<const N: usize>(&self, nodes: &[NodeId; N]) -> [[f64; 3]; N] {
         nodes.map(|node| self.node_position(node))
     }
 
-    pub fn element_coords(&self, element: &Element) -> Vec<[f64; 2]> {
+    pub fn element_coords(&self, element: &Element) -> Vec<[f64; 3]> {
         element
             .nodes()
             .iter()
@@ -145,17 +177,27 @@ impl Mesh {
         self.elements.iter().filter(|e| e.kind() == kind).count()
     }
 
-    pub fn bounds(&self) -> Option<Bounds2> {
+    /// The common element dimension, or `None` when the mesh is empty or
+    /// mixes two- and three-dimensional elements.
+    pub fn dimension(&self) -> Option<usize> {
+        let first = self.elements.first()?.dimension();
+        self.elements
+            .iter()
+            .all(|element| element.dimension() == first)
+            .then_some(first)
+    }
+
+    pub fn bounds(&self) -> Option<Bounds3> {
         let first = self.nodes.first()?;
-        let mut min = [first.position[0], first.position[1]];
+        let mut min = first.position;
         let mut max = min;
         for node in &self.nodes[1..] {
-            for c in 0..2 {
+            for c in 0..3 {
                 min[c] = min[c].min(node.position[c]);
                 max[c] = max[c].max(node.position[c]);
             }
         }
-        Some(Bounds2 { min, max })
+        Some(Bounds3 { min, max })
     }
 
     /// All unique element edge segments, sorted for deterministic rendering.
@@ -186,7 +228,8 @@ impl Mesh {
     }
 
     /// Check topology and geometry: non-empty, finite coordinates, node
-    /// indices in range, non-degenerate elements and conforming edges.
+    /// indices in range, non-degenerate elements, uniform dimension and
+    /// conforming edges.
     ///
     /// This is pure geometry, so it lives next to [`Mesh`] instead of in the
     /// solver. Importers and the solver can share it without a different
@@ -202,13 +245,23 @@ impl Mesh {
             }
         }
 
-        let diagonal = self.bounds().map_or(1.0, Bounds2::diagonal).max(1e-12);
+        let diagonal = self.bounds().map_or(1.0, Bounds3::diagonal).max(1e-12);
         let area_tolerance = 1e-12 * diagonal * diagonal;
+        let volume_tolerance = 1e-12 * diagonal * diagonal * diagonal;
 
         // Canonical vertex edge -> (first element, midside node if quadratic).
         let mut edge_topology: BTreeMap<(u32, u32), Option<NodeId>> = BTreeMap::new();
+        let mut dimension: Option<usize> = None;
 
         for (index, element) in self.elements.iter().enumerate() {
+            if let Some(expected) = dimension {
+                if element.dimension() != expected {
+                    return Err(MeshError::MixedDimensions { element: index });
+                }
+            } else {
+                dimension = Some(element.dimension());
+            }
+
             let nodes = element.nodes();
             if nodes.iter().any(|node| node.index() >= self.nodes.len()) {
                 return Err(MeshError::NodeIndexOutOfRange { element: index });
@@ -221,14 +274,24 @@ impl Mesh {
 
             match element {
                 Element::Tri3(tri) => {
-                    let [a, b, c] = self.node_coords(tri);
+                    let coords = self.node_coords(tri);
+                    let a = [coords[0][0], coords[0][1]];
+                    let b = [coords[1][0], coords[1][1]];
+                    let c = [coords[2][0], coords[2][1]];
                     if signed_area2(a, b, c).abs() <= area_tolerance {
                         return Err(MeshError::DegenerateElement { element: index });
                     }
                 }
                 Element::Tri6(tri) => {
                     let coords = self.node_coords(tri);
-                    if !valid_tri6_mapping(&coords, area_tolerance) {
+                    let coords2 = coords.map(|p| [p[0], p[1]]);
+                    if !valid_tri6_mapping(&coords2, area_tolerance) {
+                        return Err(MeshError::DegenerateElement { element: index });
+                    }
+                }
+                Element::Tet4(tet) => {
+                    let [a, b, c, d] = self.node_coords(tet);
+                    if signed_volume6(a, b, c, d).abs() <= volume_tolerance {
                         return Err(MeshError::DegenerateElement { element: index });
                     }
                 }
@@ -369,6 +432,7 @@ pub enum MeshError {
     NonFiniteCoordinate,
     NodeIndexOutOfRange { element: usize },
     DegenerateElement { element: usize },
+    MixedDimensions { element: usize },
     NonConformingEdge { element: usize },
     ExpectedLinearTriangle { element: usize },
 }
@@ -386,6 +450,9 @@ impl fmt::Display for MeshError {
                     f,
                     "element {element} is degenerate, inverted or has repeated nodes"
                 )
+            }
+            Self::MixedDimensions { element } => {
+                write!(f, "element {element} mixes 2D and 3D elements in one mesh")
             }
             Self::NonConformingEdge { element } => {
                 write!(
@@ -408,4 +475,13 @@ impl Error for MeshError {}
 /// Signed area of a 2D triangle; positive means counter-clockwise.
 pub fn signed_area2(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
     0.5 * ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]))
+}
+
+/// Six times the signed volume of the tetrahedron `(a, b, c, d)`.
+pub fn signed_volume6(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> f64 {
+    let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    let ad = [d[0] - a[0], d[1] - a[1], d[2] - a[2]];
+    ab[0] * (ac[1] * ad[2] - ac[2] * ad[1]) - ab[1] * (ac[0] * ad[2] - ac[2] * ad[0])
+        + ab[2] * (ac[0] * ad[1] - ac[1] * ad[0])
 }

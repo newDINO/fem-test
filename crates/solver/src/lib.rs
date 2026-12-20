@@ -17,12 +17,12 @@ pub use fem_types;
 pub use fem_types::model::Model;
 pub use fem_types::section::{Section, SectionAssignment, SectionAssignmentError, SectionId};
 pub use material::{
-    AnisotropicMaterial, IsotropicMaterial, Material, MaterialExt, MaterialId, PlaneModel,
-    SectionExt,
+    Analysis, AnisotropicMaterial, IsotropicMaterial, Material, MaterialExt, MaterialId,
+    PlaneModel, SectionExt,
 };
 pub use mesh::{
-    Bounds2, ElemId, Element, ElementKind, Mesh, MeshError, Node, NodeId, signed_area2,
-    tri6_shape_derivatives,
+    Bounds3, ElemId, Element, ElementKind, Mesh, MeshError, Node, NodeId, Stress, signed_area2,
+    signed_volume6, tri6_shape_derivatives,
 };
 pub use result::{ElementStress, SolveResult, StressSample, StressValue, von_mises_stress};
 pub use solve::solve;

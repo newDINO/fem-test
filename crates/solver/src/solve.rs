@@ -131,24 +131,23 @@ pub fn solve(model: &Model, bc: &BoundaryConditions) -> Result<SolveResult, FemE
             mesh,
             material,
             section,
-            model.plane_model,
+            model.analysis,
         )?;
-        let mut ue = Vec::with_capacity(element.node_count() * 2);
+        let mut ue = Vec::with_capacity(kernel.ndof());
         for &node in element.nodes() {
-            ue.push(displacement[dof_map.dof(node, 0).index()]);
-            ue.push(displacement[dof_map.dof(node, 1).index()]);
+            for component in 0..dof_map.dofs_per_node() {
+                ue.push(displacement[dof_map.dof(node, component).index()]);
+            }
         }
         let samples = kernel
             .stress_samples(&ue)?
             .into_iter()
             .map(|value| {
-                let [sx, sy, txy] = value.stress;
-                let sigma_z = material.sigma_z(model.plane_model, value.stress);
+                let von_mises = von_mises_stress(value.stress);
                 StressSample {
                     local: value.local,
                     stress: value.stress,
-                    sigma_z,
-                    von_mises: von_mises_stress(sx, sy, txy, sigma_z),
+                    von_mises,
                 }
             })
             .collect();
@@ -159,14 +158,18 @@ pub fn solve(model: &Model, bc: &BoundaryConditions) -> Result<SolveResult, FemE
     }
 
     for node_index in 0..mesh.nodes.len() {
-        let ux = displacement[node_index * 2];
-        let uy = displacement[node_index * 2 + 1];
-        max_displacement = max_displacement.max(ux.hypot(uy));
+        let mut squared = 0.0;
+        for component in 0..dof_map.dofs_per_node() {
+            let value = displacement[node_index * dof_map.dofs_per_node() + component];
+            squared += value * value;
+        }
+        max_displacement = max_displacement.max(squared.sqrt());
     }
 
     Ok(SolveResult {
         displacements: displacement,
         reactions,
+        dofs_per_node: dof_map.dofs_per_node(),
         stresses,
         max_displacement,
         max_residual,

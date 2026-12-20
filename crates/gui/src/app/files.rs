@@ -1,7 +1,8 @@
 use eframe::egui;
 use fem_import::{StlImportOptions, load_stl_bytes};
 use fem_solver::{
-    BoundaryConditions, Material, Model, PlaneModel, Section, SectionAssignment, SectionId,
+    Analysis, BoundaryConditions, DofMap, Material, Model, NodeId, PlaneModel, Section,
+    SectionAssignment, SectionId,
 };
 use fem_types::format::{self, File as ProjectFile, Results};
 
@@ -63,7 +64,8 @@ impl FemApp {
             self.error = Some("没有可保存的网格".to_owned());
             return;
         };
-        let mut file = ProjectFile::from_model(model).with_boundary(self.bc.to_file());
+        let dofs = DofMap::from_analysis(model.mesh.nodes.len(), model.analysis);
+        let mut file = ProjectFile::from_model(model).with_boundary(self.bc.to_file(&dofs));
         if let Some(result) = &self.result {
             file = file.with_results(Results::from_solve(result));
         }
@@ -124,6 +126,75 @@ impl FemApp {
         }
     }
 
+    pub(super) fn load_3d_example(&mut self) {
+        const NX: usize = 6;
+        const NY: usize = 2;
+        const NZ: usize = 2;
+        const LENGTH: f64 = 6.0;
+        const WIDTH: f64 = 2.0;
+        const HEIGHT: f64 = 1.0;
+
+        let mesh = fem_meshgen::structured_box_tet4(NX, NY, NZ, [LENGTH, WIDTH, HEIGHT]);
+        let node_count = mesh.nodes.len();
+        let element_count = mesh.elements.len();
+        let analysis = Analysis::Solid3D;
+        let dofs = DofMap::from_analysis(node_count, analysis);
+
+        // Simple cantilever load case: fixed left face, distributed -Y load on
+        // the right face. The user can still edit it freely afterwards.
+        let mut bc = BoundaryConditions::default();
+        let right_nodes: Vec<NodeId> = mesh
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| (node.position[0] - LENGTH).abs() < 1e-12)
+            .map(|(index, _)| NodeId(index as u32))
+            .collect();
+        for (index, node) in mesh.nodes.iter().enumerate() {
+            let id = NodeId(index as u32);
+            if node.position[0].abs() < 1e-12 {
+                for component in 0..3 {
+                    bc.set_prescribed(dofs.dof(id, component), 0.0);
+                }
+            }
+        }
+        if !right_nodes.is_empty() {
+            let force = -10.0 / right_nodes.len() as f64;
+            for node in right_nodes {
+                bc.set_force(dofs.dof(node, 1), force);
+            }
+        }
+
+        self.mesh = Some(mesh);
+        self.analysis = analysis;
+        self.materials = vec![Material::default()];
+        self.material_index = 0;
+        self.sections = vec![Section::default()];
+        self.section_index = 0;
+        self.element_sections = SectionAssignment::Uniform(SectionId(0));
+        self.bc = bc;
+        self.result = None;
+        self.report = None;
+        self.selection.clear();
+        self.needs_fit = true;
+        self.stl_source = None;
+        self.project = None;
+        self.error = None;
+        self.camera.set_orbital_default();
+        self.status = format!(
+            "已加载程序生成的 3D 四面体示例：{node_count} 个节点、{element_count} 个 Tet4 单元；已预置左端固定、右端 -Y 载荷，可直接求解"
+        );
+        self.sync_editor_from_selection();
+        self.mark_dirty();
+    }
+
+    pub(super) fn load_2d_example(&mut self) {
+        const SAMPLE_STL: &[u8] = include_bytes!("../../../../assets/plate.stl");
+        let source = FileRef::embedded("plate.stl", SAMPLE_STL);
+        self.load_stl_source(source, SAMPLE_STL);
+        self.show_stl_dialog = false;
+    }
+
     pub(super) fn load_stl_source(&mut self, source: FileRef, bytes: &[u8]) {
         let options = StlImportOptions {
             drop_axis: self.drop_axis,
@@ -135,6 +206,7 @@ impl FemApp {
                 let element_count = mesh.elements.len();
                 let display = source.display();
                 self.mesh = Some(mesh);
+                self.analysis = Analysis::Plane(PlaneModel::PlaneStress);
                 self.report = Some(report);
                 self.ensure_material_library();
                 self.sections = vec![Section::default()];
@@ -144,6 +216,7 @@ impl FemApp {
                 self.result = None;
                 self.selection.clear();
                 self.needs_fit = true;
+                self.camera.set_planar();
                 self.stl_source = Some(source);
                 self.project = None;
                 self.error = None;
@@ -195,11 +268,14 @@ impl FemApp {
 
         let model = match file.model() {
             Ok(Some(model)) => model,
-            Ok(None) => Model::uniform(
-                file.mesh.clone(),
-                PlaneModel::PlaneStress,
-                Material::default(),
-            ),
+            Ok(None) => {
+                let analysis = if file.mesh.dimension() == Some(3) {
+                    Analysis::Solid3D
+                } else {
+                    Analysis::Plane(PlaneModel::PlaneStress)
+                };
+                Model::uniform(file.mesh.clone(), analysis, Material::default())
+            }
             Err(error) => {
                 self.error = Some(error.to_string());
                 self.status = "项目文件中的材料设置无效".to_owned();
@@ -217,14 +293,16 @@ impl FemApp {
         }
 
         let bc = match &file.boundary {
-            Some(boundary) => match BoundaryConditions::from_file(boundary, node_count) {
-                Ok(bc) => bc,
-                Err(error) => {
-                    self.error = Some(error.to_string());
-                    self.status = "项目文件中的边界条件无效".to_owned();
-                    return;
+            Some(boundary) => {
+                match BoundaryConditions::from_file(boundary, node_count, model.analysis) {
+                    Ok(bc) => bc,
+                    Err(error) => {
+                        self.error = Some(error.to_string());
+                        self.status = "项目文件中的边界条件无效".to_owned();
+                        return;
+                    }
                 }
-            },
+            }
             None => BoundaryConditions::default(),
         };
 
@@ -246,13 +324,13 @@ impl FemApp {
 
         let Model {
             mesh,
-            plane_model,
+            analysis,
             materials,
             sections,
             element_sections,
         } = model;
         self.mesh = Some(mesh);
-        self.plane_model = plane_model;
+        self.analysis = analysis;
         self.materials = materials;
         self.material_index = 0;
         self.sections = sections;
@@ -263,6 +341,11 @@ impl FemApp {
         self.report = None;
         self.selection.clear();
         self.needs_fit = true;
+        if analysis.is_3d() {
+            self.camera.set_orbital_default();
+        } else {
+            self.camera.set_planar();
+        }
         self.stl_source = None;
         self.project = Some(source);
         if let Some(scale) = deformation_scale {
@@ -283,7 +366,7 @@ impl FemApp {
     pub(super) fn build_model(&self) -> Option<Model> {
         self.mesh.clone().map(|mesh| Model {
             mesh,
-            plane_model: self.plane_model,
+            analysis: self.analysis,
             materials: self.materials.clone(),
             sections: self.sections.clone(),
             element_sections: self.element_sections.clone(),

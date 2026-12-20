@@ -1,6 +1,6 @@
 use fem_solver::{
-    BoundaryConditions, DofId, DofMap, Element, Material, MaterialExt, Mesh, Model, Node, NodeId,
-    PlaneModel, SolveResult, solve,
+    Analysis, BoundaryConditions, DofId, DofMap, Element, Material, MaterialExt, Mesh, Model, Node,
+    NodeId, PlaneModel, SolveResult, solve,
 };
 use fem_types::signed_area2;
 
@@ -50,7 +50,7 @@ fn periodic_bc(
 ) -> BoundaryConditions {
     let [exx, eyy, gxy] = strain;
     let exy = 0.5 * gxy;
-    let dofs = DofMap::new(mesh.nodes.len());
+    let dofs = DofMap::from_analysis(mesh.nodes.len(), Analysis::Plane(PlaneModel::PlaneStress));
     let mut bc = BoundaryConditions::default();
 
     for j in 0..=ny {
@@ -85,12 +85,19 @@ fn average_stress(model: &Model, result: &SolveResult) -> [f64; 3] {
             panic!("test mesh is linear");
         };
         let [a, b, c] = model.mesh.node_coords(&triangle);
+        let a = [a[0], a[1]];
+        let b = [b[0], b[1]];
+        let c = [c[0], c[1]];
         let area = signed_area2(a, b, c).abs();
         total_area += area;
         let samples = &result.stresses[index].samples;
+        let mapping = [0, 1, 3];
         for component in 0..3 {
-            let mean =
-                samples.iter().map(|s| s.stress[component]).sum::<f64>() / samples.len() as f64;
+            let mean = samples
+                .iter()
+                .map(|s| s.stress[mapping[component]])
+                .sum::<f64>()
+                / samples.len() as f64;
             average[component] += area * mean;
         }
     }
@@ -114,18 +121,20 @@ fn periodic_patch_test_reproduces_uniform_strain() {
     let bc = periodic_bc(&model.mesh, nx, ny, width, height, strain);
 
     let result = solve(&model, &bc).unwrap();
-    let d = model.materials[0].d_matrix(model.plane_model);
+    let d = model.materials[0].d_matrix_plane(model.analysis.plane_model().unwrap());
     let expected = d * nalgebra::Vector3::new(strain[0], strain[1], strain[2]);
 
     for stress in &result.stresses {
+        let mapping = [0, 1, 3];
         for sample in &stress.samples {
             for component in 0..3 {
+                let actual = sample.stress[mapping[component]];
                 assert!(
-                    (sample.stress[component] - expected[component]).abs() < 1e-9,
+                    (actual - expected[component]).abs() < 1e-9,
                     "element {} component {}: got {}, expected {}",
                     stress.element.0,
                     component,
-                    sample.stress[component],
+                    actual,
                     expected[component]
                 );
             }
@@ -134,7 +143,7 @@ fn periodic_patch_test_reproduces_uniform_strain() {
 
     // The patch test should reproduce the macro strain element by element,
     // not only the resulting stress.
-    let dofs = DofMap::new(model.mesh.nodes.len());
+    let dofs = DofMap::from_analysis(model.mesh.nodes.len(), model.analysis);
     for (index, element) in model.mesh.elements.iter().enumerate() {
         let Element::Tri3(triangle) = *element else {
             panic!("test mesh is linear");
@@ -144,7 +153,7 @@ fn periodic_patch_test_reproduces_uniform_strain() {
             model.mesh.node_coords(&triangle),
             &model.materials[0],
             &model.sections[0],
-            model.plane_model,
+            model.analysis,
         )
         .unwrap();
         let local = nalgebra::SVector::<f64, 6>::new(
@@ -194,7 +203,7 @@ fn homogeneous_periodic_cell_reproduces_d_matrix() {
         PlaneModel::PlaneStress,
         Material::isotropic(1000.0, 0.3),
     );
-    let d = model.materials[0].d_matrix(model.plane_model);
+    let d = model.materials[0].d_matrix_plane(model.analysis.plane_model().unwrap());
 
     let unit_strains = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
     let mut effective = [[0.0; 3]; 3];
@@ -232,7 +241,8 @@ fn periodic_boundary_survives_file_roundtrip() {
     let strain = [1e-3, 2e-4, 3e-5];
     let bc = periodic_bc(&model.mesh, nx, ny, width, height, strain);
 
-    let file = fem_types::format::File::from_model(model.clone()).with_boundary(bc.to_file());
+    let dofs = DofMap::from_analysis(model.mesh.nodes.len(), model.analysis);
+    let file = fem_types::format::File::from_model(model.clone()).with_boundary(bc.to_file(&dofs));
     let mut bytes = Vec::new();
     fem_types::format::write(&mut bytes, &file).unwrap();
     let decoded = fem_types::format::read_bytes(&bytes).unwrap();
@@ -241,17 +251,19 @@ fn periodic_boundary_survives_file_roundtrip() {
     let loaded_bc = BoundaryConditions::from_file(
         decoded.boundary.as_ref().unwrap(),
         loaded_model.mesh.nodes.len(),
+        loaded_model.analysis,
     )
     .unwrap();
     assert_eq!(loaded_bc.links, bc.links);
 
     let result = solve(&loaded_model, &loaded_bc).unwrap();
-    let d = loaded_model.materials[0].d_matrix(loaded_model.plane_model);
+    let d = loaded_model.materials[0].d_matrix_plane(loaded_model.analysis.plane_model().unwrap());
     let expected = d * nalgebra::Vector3::new(strain[0], strain[1], strain[2]);
     for stress in &result.stresses {
         for sample in &stress.samples {
+            let mapping = [0, 1, 3];
             for component in 0..3 {
-                assert!((sample.stress[component] - expected[component]).abs() < 1e-9);
+                assert!((sample.stress[mapping[component]] - expected[component]).abs() < 1e-9);
             }
         }
     }
@@ -293,7 +305,7 @@ fn chain_of_links_is_applied_by_the_solver() {
         PlaneModel::PlaneStress,
         Material::isotropic(1000.0, 0.3),
     );
-    let dofs = DofMap::new(model.mesh.nodes.len());
+    let dofs = DofMap::from_analysis(model.mesh.nodes.len(), model.analysis);
 
     let mut bc = BoundaryConditions::default();
     // Node 1 follows node 0, node 2 follows node 1. Node 3 is the gauge.
@@ -318,7 +330,7 @@ fn periodic_bc_by_coords(
 ) -> BoundaryConditions {
     let [exx, eyy, gxy] = strain;
     let exy = 0.5 * gxy;
-    let dofs = DofMap::new(mesh.nodes.len());
+    let dofs = DofMap::from_analysis(mesh.nodes.len(), Analysis::Plane(PlaneModel::PlaneStress));
     let mut bc = BoundaryConditions::default();
     let tol = 1e-9;
 
@@ -367,18 +379,20 @@ fn tri6_periodic_patch_reproduces_uniform_strain() {
     let bc = periodic_bc_by_coords(&model.mesh, width, height, strain);
 
     let result = solve(&model, &bc).unwrap();
-    let d = model.materials[0].d_matrix(model.plane_model);
+    let d = model.materials[0].d_matrix_plane(model.analysis.plane_model().unwrap());
     let expected = d * nalgebra::Vector3::new(strain[0], strain[1], strain[2]);
 
     for stress in &result.stresses {
         assert_eq!(stress.samples.len(), 6);
         for sample in &stress.samples {
+            let mapping = [0, 1, 3];
             for component in 0..3 {
+                let actual = sample.stress[mapping[component]];
                 assert!(
-                    (sample.stress[component] - expected[component]).abs() < 1e-9,
+                    (actual - expected[component]).abs() < 1e-9,
                     "element {} component {component}: got {}, expected {}",
                     stress.element.0,
-                    sample.stress[component],
+                    actual,
                     expected[component]
                 );
             }

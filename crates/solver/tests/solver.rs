@@ -1,7 +1,7 @@
 use fem_import::{DropAxis, StlImportOptions, load_stl};
 use fem_solver::{
-    BoundaryConditions, Element, Material, MaterialExt, MaterialId, Mesh, Model, Node, NodeId,
-    PlaneModel, Section, SectionAssignment, SectionId, solve,
+    Analysis, BoundaryConditions, Element, Material, MaterialExt, MaterialId, Mesh, Model, Node,
+    NodeId, PlaneModel, Section, SectionAssignment, SectionId, solve,
 };
 
 fn single_triangle() -> Mesh {
@@ -39,11 +39,12 @@ fn patch_test_all_prescribed() {
 
     let result = solve(&model, &bc).unwrap();
     let stress = result.stresses[0].samples[0].stress;
-    let d = model.materials[0].d_matrix(model.plane_model);
+    let d = model.materials[0].d_matrix_plane(model.analysis.plane_model().unwrap());
     let expected = d * nalgebra::Vector3::new(0.01, -0.005, 0.0);
     assert!((stress[0] - expected[0]).abs() < 1e-10);
     assert!((stress[1] - expected[1]).abs() < 1e-10);
-    assert!((stress[2] - expected[2]).abs() < 1e-10);
+    assert!((stress[2]).abs() < 1e-10);
+    assert!((stress[3] - expected[2]).abs() < 1e-10);
 }
 
 #[test]
@@ -155,10 +156,11 @@ fn per_element_sections_use_their_own_material() {
 
     for stress in &result.stresses {
         let material = model.material_for(stress.element).unwrap();
-        let expected = material.d_matrix(model.plane_model) * strain;
+        let expected = material.d_matrix_plane(model.analysis.plane_model().unwrap()) * strain;
         for sample in &stress.samples {
+            let actual = [sample.stress[0], sample.stress[1], sample.stress[3]];
             for component in 0..3 {
-                assert!((sample.stress[component] - expected[component]).abs() < 1e-10);
+                assert!((actual[component] - expected[component]).abs() < 1e-10);
             }
         }
     }
@@ -278,12 +280,15 @@ fn anisotropic_patch_test_uses_the_given_stiffness() {
         stiffness[2][2],
     );
     let expected = c * nalgebra::Vector3::new(strain[0], strain[1], strain[2]);
+    let actual = [
+        result.stresses[0].samples[0].stress[0],
+        result.stresses[0].samples[0].stress[1],
+        result.stresses[0].samples[0].stress[3],
+    ];
     for component in 0..3 {
-        assert!(
-            (result.stresses[0].samples[0].stress[component] - expected[component]).abs() < 1e-9
-        );
+        assert!((actual[component] - expected[component]).abs() < 1e-9);
     }
-    assert_eq!(result.stresses[0].samples[0].sigma_z, 0.0);
+    assert_eq!(result.stresses[0].samples[0].sigma_z(), 0.0);
 }
 
 #[test]
@@ -308,8 +313,8 @@ fn anisotropic_plane_strain_returns_the_configured_sigma_z() {
     let result = solve(&model, &bc).unwrap();
     let stress = result.stresses[0].samples[0].stress;
     let expected =
-        sigma_z_row[0] * stress[0] + sigma_z_row[1] * stress[1] + sigma_z_row[2] * stress[2];
-    assert!((result.stresses[0].samples[0].sigma_z - expected).abs() < 1e-9);
+        sigma_z_row[0] * stress[0] + sigma_z_row[1] * stress[1] + sigma_z_row[2] * stress[3];
+    assert!((result.stresses[0].samples[0].sigma_z() - expected).abs() < 1e-9);
 }
 
 #[test]
@@ -446,11 +451,12 @@ fn tri6_constant_strain_patch_test() {
 
     let result = solve(&model, &bc).unwrap();
     assert_eq!(result.stresses[0].samples.len(), 6);
-    let d = model.materials[0].d_matrix(model.plane_model);
+    let d = model.materials[0].d_matrix_plane(model.analysis.plane_model().unwrap());
     let expected = d * nalgebra::Vector3::new(strain[0], strain[1], strain[2]);
     for sample in &result.stresses[0].samples {
+        let actual = [sample.stress[0], sample.stress[1], sample.stress[3]];
         for component in 0..3 {
-            assert!((sample.stress[component] - expected[component]).abs() < 1e-9);
+            assert!((actual[component] - expected[component]).abs() < 1e-9);
         }
     }
 }
@@ -468,16 +474,17 @@ fn tri6_quadratic_displacement_recovers_linear_stress() {
     }
 
     let result = solve(&model, &bc).unwrap();
-    let d = model.materials[0].d_matrix(model.plane_model);
+    let d = model.materials[0].d_matrix_plane(model.analysis.plane_model().unwrap());
     for sample in &result.stresses[0].samples {
         // For this element the reference coordinate u equals physical x.
         let expected = d * nalgebra::Vector3::new(0.02 * sample.local[0], 0.0, 0.0);
+        let actual = [sample.stress[0], sample.stress[1], sample.stress[3]];
         for component in 0..3 {
             assert!(
-                (sample.stress[component] - expected[component]).abs() < 1e-9,
+                (actual[component] - expected[component]).abs() < 1e-9,
                 "local {:?} component {component}: got {}, expected {}",
                 sample.local,
-                sample.stress[component],
+                actual[component],
                 expected[component]
             );
         }
@@ -521,4 +528,148 @@ fn tri6_cantilever_solves_and_balances_reactions() {
         .map(|i| result.reactions[i * 2 + 1])
         .sum();
     assert!((total_y_reaction - 10.0).abs() < 1e-8);
+}
+
+fn single_tet4() -> Mesh {
+    fem_meshgen::unit_tet4()
+}
+
+fn tet4_model(mesh: Mesh, material: Material) -> Model {
+    Model::uniform(mesh, Analysis::Solid3D, material)
+}
+
+#[test]
+fn tet4_rigid_body_modes_have_zero_stress_and_energy() {
+    let model = tet4_model(single_tet4(), Material::isotropic(1000.0, 0.25));
+    let kernel = fem_solver::element::Tet4Kernel::new(
+        0,
+        model
+            .mesh
+            .node_coords(&[NodeId(0), NodeId(1), NodeId(2), NodeId(3)]),
+        &model.materials[0],
+        Analysis::Solid3D,
+    )
+    .unwrap();
+    assert!((kernel.volume - 1.0 / 6.0).abs() < 1e-15);
+    let k = kernel.stiffness();
+    for row in 0..12 {
+        for col in 0..12 {
+            assert!((k[(row, col)] - k[(col, row)]).abs() < 1e-12);
+        }
+    }
+    // Three translations and three rotations are zero-energy modes.
+    let translations = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let rotations = [
+        // rotation about x: u = (0, -z, y)
+        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0],
+        // rotation about y: u = (z, 0, -x)
+        [0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        // rotation about z: u = (-y, x, 0)
+        [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    ];
+    for translation in translations {
+        let mut u = nalgebra::SVector::<f64, 12>::zeros();
+        for node in 0..4 {
+            for c in 0..3 {
+                u[3 * node + c] = translation[c];
+            }
+        }
+        assert!(u.dot(&(k * u)).abs() < 1e-10);
+    }
+    for rotation in rotations {
+        let u = nalgebra::SVector::<f64, 12>::from_column_slice(&rotation);
+        assert!(u.dot(&(k * u)).abs() < 1e-10);
+    }
+}
+
+#[test]
+fn tet4_uniform_strain_patch_test_matches_isotropic_constitutive_matrix() {
+    let model = tet4_model(single_tet4(), Material::isotropic(1000.0, 0.25));
+    let strain = [0.01, -0.005, 0.002, 0.003, -0.001, 0.004];
+    let mut bc = BoundaryConditions::default();
+    let dofs = fem_solver::DofMap::from_analysis(model.mesh.nodes.len(), model.analysis);
+    for (index, node) in model.mesh.nodes.iter().enumerate() {
+        let x = node.position;
+        let ux = strain[0] * x[0] + 0.5 * strain[3] * x[1] + 0.5 * strain[5] * x[2];
+        let uy = 0.5 * strain[3] * x[0] + strain[1] * x[1] + 0.5 * strain[4] * x[2];
+        let uz = 0.5 * strain[5] * x[0] + 0.5 * strain[4] * x[1] + strain[2] * x[2];
+        let id = NodeId(index as u32);
+        bc.set_prescribed(dofs.dof(id, 0), ux);
+        bc.set_prescribed(dofs.dof(id, 1), uy);
+        bc.set_prescribed(dofs.dof(id, 2), uz);
+    }
+
+    let result = solve(&model, &bc).unwrap();
+    let d = model.materials[0].d_matrix_solid().unwrap();
+    let expected = d * nalgebra::Vector6::from_column_slice(&strain);
+    let stress = result.stresses[0].samples[0].stress;
+    for component in 0..6 {
+        assert!((stress[component] - expected[component]).abs() < 1e-9);
+    }
+    assert!(result.stresses[0].samples[0].von_mises > 0.0);
+}
+
+#[test]
+fn structured_tet4_box_solves_cantilever_and_balances_reactions() {
+    let mesh = fem_meshgen::structured_box_tet4(4, 2, 1, [4.0, 2.0, 1.0]);
+    let model = tet4_model(mesh, Material::isotropic(1000.0, 0.3));
+    let dofs = fem_solver::DofMap::from_analysis(model.mesh.nodes.len(), model.analysis);
+    let mut bc = BoundaryConditions::default();
+    let mut loaded = 0;
+    for (index, node) in model.mesh.nodes.iter().enumerate() {
+        let id = NodeId(index as u32);
+        if node.position[0].abs() < 1e-12 {
+            for component in 0..3 {
+                bc.set_prescribed(dofs.dof(id, component), 0.0);
+            }
+        }
+        if (node.position[0] - 4.0).abs() < 1e-12 && (node.position[2] - 1.0).abs() < 1e-12 {
+            loaded += 1;
+        }
+    }
+    for (index, node) in model.mesh.nodes.iter().enumerate() {
+        if (node.position[0] - 4.0).abs() < 1e-12 && (node.position[2] - 1.0).abs() < 1e-12 {
+            let id = NodeId(index as u32);
+            bc.set_force(dofs.dof(id, 1), -10.0 / loaded as f64);
+        }
+    }
+
+    let result = solve(&model, &bc).unwrap();
+    assert_eq!(result.dofs_per_node, 3);
+    assert!(result.max_displacement > 0.0);
+    assert!(result.max_residual < 1e-7);
+
+    let total_y: f64 = (0..model.mesh.nodes.len())
+        .map(|i| result.reactions[i * 3 + 1])
+        .sum();
+    assert!((total_y - 10.0).abs() < 1e-7);
+}
+
+#[test]
+fn tet4_rejects_anisotropic_material_and_analysis_mismatch() {
+    let anisotropic = Material::anisotropic(
+        [
+            [1000.0, 250.0, 100.0],
+            [250.0, 800.0, 50.0],
+            [100.0, 50.0, 300.0],
+        ],
+        PlaneModel::PlaneStress,
+        [0.0; 3],
+    );
+    let model = tet4_model(single_tet4(), anisotropic);
+    let bc = BoundaryConditions::default();
+    assert!(matches!(
+        solve(&model, &bc).unwrap_err(),
+        fem_solver::FemError::InvalidMaterial(_)
+    ));
+
+    let mismatch = Model::uniform(
+        fem_meshgen::unit_tet4(),
+        PlaneModel::PlaneStress,
+        Material::default(),
+    );
+    assert!(matches!(
+        solve(&mismatch, &bc).unwrap_err(),
+        fem_solver::FemError::AnalysisMismatch(_)
+    ));
 }

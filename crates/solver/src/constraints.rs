@@ -54,6 +54,7 @@ pub fn resolve(
             ));
         }
         union(
+            dof_map,
             &mut parent,
             &mut offset,
             &mut size,
@@ -72,6 +73,7 @@ pub fn resolve(
             ));
         }
         union(
+            dof_map,
             &mut parent,
             &mut offset,
             &mut size,
@@ -151,6 +153,7 @@ fn find(parent: &mut [usize], offset: &mut [f64], index: usize) -> (usize, f64) 
 
 /// Add the relation `u_slave = u_master + value`.
 fn union(
+    dof_map: &DofMap,
     parent: &mut [usize],
     offset: &mut [f64],
     size: &mut [usize],
@@ -167,8 +170,8 @@ fn union(
         if (actual - value).abs() > tolerance {
             return Err(FemError::ConstraintConflict(format!(
                 "u[{}] - u[{}] = {value} conflicts with the existing relation {actual}",
-                dof_label(slave),
-                dof_label(master),
+                dof_label(dof_map, slave),
+                dof_label(dof_map, master),
             )));
         }
         return Ok(());
@@ -200,9 +203,13 @@ fn union(
     Ok(())
 }
 
-fn dof_label(index: usize) -> String {
+fn dof_label(dof_map: &DofMap, index: usize) -> String {
     let dof = DofId(index as u32);
-    format!("node {} component {}", dof.node().0, dof.component())
+    format!(
+        "node {} component {}",
+        dof_map.node_of(dof).0,
+        dof_map.component_of(dof)
+    )
 }
 
 #[cfg(test)]
@@ -210,7 +217,7 @@ mod tests {
     use super::*;
 
     fn resolve_links(node_count: usize, links: &[Constraint]) -> Result<DofRelations, FemError> {
-        resolve(&DofMap::new(node_count), &BTreeMap::new(), links)
+        resolve(&DofMap::new(node_count, 2), &BTreeMap::new(), links)
     }
 
     #[test]
@@ -254,7 +261,7 @@ mod tests {
         prescribed.insert(DofId(0), 5.0);
         let links = [Constraint::new(DofId(1), DofId(0), 2.0)];
 
-        let relations = resolve(&DofMap::new(1), &prescribed, &links).unwrap();
+        let relations = resolve(&DofMap::new(1, 2), &prescribed, &links).unwrap();
 
         assert_eq!(relations.reduced_index[0], None);
         assert_eq!(relations.reduced_index[1], None);
@@ -302,7 +309,7 @@ mod tests {
         let links = [Constraint::new(DofId(1), DofId(0), 2.0)];
 
         assert!(matches!(
-            resolve(&DofMap::new(1), &prescribed, &links).unwrap_err(),
+            resolve(&DofMap::new(1, 2), &prescribed, &links).unwrap_err(),
             FemError::ConstraintConflict(_)
         ));
     }

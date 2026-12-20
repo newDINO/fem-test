@@ -126,3 +126,64 @@ fn quadratic_neighbors_must_share_the_same_midside_node() {
         MeshError::NonConformingEdge { element: 1 }
     );
 }
+
+fn tetra_mesh() -> Mesh {
+    Mesh {
+        nodes: vec![
+            Node {
+                position: [0.0, 0.0, 0.0],
+            },
+            Node {
+                position: [1.0, 0.0, 0.0],
+            },
+            Node {
+                position: [0.0, 1.0, 0.0],
+            },
+            Node {
+                position: [0.0, 0.0, 1.0],
+            },
+        ],
+        elements: vec![Element::Tet4([NodeId(0), NodeId(1), NodeId(2), NodeId(3)])],
+    }
+}
+
+#[test]
+fn tet4_volume_and_orientation_are_validated() {
+    let mesh = tetra_mesh();
+    mesh.validate().unwrap();
+    assert_eq!(mesh.dimension(), Some(3));
+    let Element::Tet4(tet) = mesh.elements[0] else {
+        panic!("expected Tet4");
+    };
+    let [a, b, c, d] = mesh.node_coords(&tet);
+    assert!((fem_types::signed_volume6(a, b, c, d) - 1.0).abs() < 1e-15);
+
+    // Reversed orientation is accepted by validation; the solver handles the
+    // sign internally.
+    let reversed = Mesh {
+        nodes: mesh.nodes.clone(),
+        elements: vec![Element::Tet4([NodeId(0), NodeId(2), NodeId(1), NodeId(3)])],
+    };
+    reversed.validate().unwrap();
+}
+
+#[test]
+fn degenerate_tet4_and_mixed_dimension_meshes_are_rejected() {
+    let mut mesh = tetra_mesh();
+    mesh.nodes[3].position = [0.0, 0.0, 0.0];
+    assert_eq!(
+        mesh.validate().unwrap_err(),
+        MeshError::DegenerateElement { element: 0 }
+    );
+
+    let mut mixed = square_mesh();
+    mixed
+        .elements
+        .push(Element::Tet4([NodeId(0), NodeId(1), NodeId(2), NodeId(3)]));
+    // The square nodes all lie in z=0, so the Tet4 would also be degenerate;
+    // mixed dimensions are checked first and reported explicitly.
+    assert_eq!(
+        mixed.validate().unwrap_err(),
+        MeshError::MixedDimensions { element: 2 }
+    );
+}

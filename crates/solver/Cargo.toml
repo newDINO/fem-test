@@ -11,3 +11,4 @@ thiserror = "2"
 
 [dev-dependencies]
 fem-import = { path = "../import" }
+fem-meshgen = { path = "../meshgen" }

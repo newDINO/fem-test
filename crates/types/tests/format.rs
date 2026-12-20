@@ -1,7 +1,7 @@
 use fem_types::format::{self, Boundary, DofLink, DofRef, DofValue, File, FormatError, Results};
 use fem_types::{
-    ElemId, Element, ElementStress, Material, MaterialId, Mesh, Model, Node, NodeId, PlaneModel,
-    Section, SectionAssignment, SectionId, SolveResult, StressSample, StressValue,
+    Analysis, ElemId, Element, ElementStress, Material, MaterialId, Mesh, Model, Node, NodeId,
+    PlaneModel, Section, SectionAssignment, SectionId, SolveResult, StressSample, StressValue,
     von_mises_stress,
 };
 
@@ -196,21 +196,18 @@ fn rejects_unknown_section_references() {
 #[test]
 fn results_roundtrip_and_recompute_derived_values() {
     let model = triangle_model();
-    let material = &model.materials[0];
-
-    let stress = [10.0, 20.0, 30.0];
-    let local = [1.0 / 3.0, 1.0 / 3.0];
-    let sigma_z = material.sigma_z(model.plane_model, stress);
+    let stress = [10.0, 20.0, 0.0, 30.0, 0.0, 0.0];
+    let local = [1.0 / 3.0, 1.0 / 3.0, 0.0];
     let result = SolveResult {
         displacements: vec![0.0, 0.0, 0.001, 0.0, 0.0, -0.002],
         reactions: vec![1.0, 2.0, 0.0, 0.0, 0.0, 0.0],
+        dofs_per_node: 2,
         stresses: vec![ElementStress {
             element: ElemId(0),
             samples: vec![StressSample {
                 local,
                 stress,
-                sigma_z,
-                von_mises: von_mises_stress(stress[0], stress[1], stress[2], sigma_z),
+                von_mises: von_mises_stress(stress),
             }],
         }],
         max_displacement: 0.0025,
@@ -233,11 +230,11 @@ fn results_roundtrip_and_recompute_derived_values() {
 #[test]
 fn to_solve_rejects_size_mismatch() {
     let results = Results {
-        displacements: vec![[0.0, 0.0]],
+        displacements: vec![[0.0, 0.0, 0.0]],
         reactions: None,
         stresses: vec![vec![StressValue {
-            local: [1.0 / 3.0, 1.0 / 3.0],
-            stress: [0.0; 3],
+            local: [1.0 / 3.0, 1.0 / 3.0, 0.0],
+            stress: [0.0; 6],
         }]],
         max_residual: None,
     };
@@ -266,30 +263,31 @@ fn quadratic_mesh_and_stress_samples_roundtrip() {
     );
     let material = &model.materials[0];
     let locals = [
-        [0.0, 0.0],
-        [1.0, 0.0],
-        [0.0, 1.0],
-        [0.5, 0.0],
-        [0.5, 0.5],
-        [0.0, 0.5],
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.5, 0.0, 0.0],
+        [0.5, 0.5, 0.0],
+        [0.0, 0.5, 0.0],
     ];
     let samples = locals
         .iter()
         .enumerate()
         .map(|(index, &local)| {
-            let stress = [10.0 + index as f64, 20.0, 5.0];
-            let sigma_z = material.sigma_z(model.plane_model, stress);
+            let in_plane = [10.0 + index as f64, 20.0, 5.0];
+            let sigma_z = material.sigma_z(model.analysis.plane_model().unwrap(), in_plane);
+            let stress = [in_plane[0], in_plane[1], sigma_z, in_plane[2], 0.0, 0.0];
             StressSample {
                 local,
                 stress,
-                sigma_z,
-                von_mises: von_mises_stress(stress[0], stress[1], stress[2], sigma_z),
+                von_mises: von_mises_stress(stress),
             }
         })
         .collect();
     let result = SolveResult {
         displacements: vec![0.0; model.mesh.nodes.len() * 2],
         reactions: vec![0.0; model.mesh.nodes.len() * 2],
+        dofs_per_node: 2,
         stresses: vec![ElementStress {
             element: ElemId(0),
             samples,
@@ -307,4 +305,51 @@ fn quadratic_mesh_and_stress_samples_roundtrip() {
     );
     let rebuilt = decoded.results.as_ref().unwrap().to_solve(&model).unwrap();
     assert_eq!(rebuilt.stresses, result.stresses);
+}
+
+#[test]
+fn solid_tet4_model_and_results_roundtrip() {
+    let mesh = Mesh {
+        nodes: vec![
+            Node {
+                position: [0.0, 0.0, 0.0],
+            },
+            Node {
+                position: [1.0, 0.0, 0.0],
+            },
+            Node {
+                position: [0.0, 1.0, 0.0],
+            },
+            Node {
+                position: [0.0, 0.0, 1.0],
+            },
+        ],
+        elements: vec![Element::Tet4([NodeId(0), NodeId(1), NodeId(2), NodeId(3)])],
+    };
+    let model = Model::uniform(mesh, Analysis::Solid3D, Material::isotropic(1000.0, 0.25));
+    let stress = [10.0, 20.0, 30.0, 1.0, 2.0, 3.0];
+    let result = SolveResult {
+        displacements: vec![0.1, 0.2, 0.3, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        reactions: vec![0.0; 12],
+        dofs_per_node: 3,
+        stresses: vec![ElementStress {
+            element: ElemId(0),
+            samples: vec![StressSample {
+                local: [0.25, 0.25, 0.25],
+                stress,
+                von_mises: von_mises_stress(stress),
+            }],
+        }],
+        max_displacement: (0.1_f64.powi(2) + 0.2_f64.powi(2) + 0.3_f64.powi(2)).sqrt(),
+        max_residual: 1e-12,
+    };
+    let file = File::from_model(model.clone()).with_results(Results::from_solve(&result));
+    let decoded = format::read_bytes(&encode(&file)).unwrap();
+    assert_eq!(decoded.model().unwrap().unwrap(), model);
+    let loaded = decoded.results.as_ref().unwrap();
+    assert_eq!(loaded.displacements[0], [0.1, 0.2, 0.3]);
+    let rebuilt = loaded.to_solve(&model).unwrap();
+    assert_eq!(rebuilt.dofs_per_node, 3);
+    assert_eq!(rebuilt.stresses, result.stresses);
+    assert!((rebuilt.max_displacement - result.max_displacement).abs() < 1e-15);
 }

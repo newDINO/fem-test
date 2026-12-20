@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 
 use fem_types::format::{Boundary, DofLink, DofRef, DofValue};
 
-use crate::dof::{DOFS_PER_NODE, DofId, DofMap};
+use crate::dof::{DofId, DofMap};
+use crate::material::Analysis;
 use crate::mesh::NodeId;
 
 /// A linear multi-point constraint `u_slave = u_master + offset`.
@@ -82,8 +83,9 @@ impl BoundaryConditions {
             self.prescribed.remove(&dof);
             self.forces.remove(&dof);
         }
-        self.links
-            .retain(|link| link.slave.node() != node && link.master.node() != node);
+        self.links.retain(|link| {
+            dof_map.node_of(link.slave) != node && dof_map.node_of(link.master) != node
+        });
     }
 
     pub fn constrained_dof_count(&self) -> usize {
@@ -99,14 +101,14 @@ impl BoundaryConditions {
     }
 
     /// Convert to the node-based representation used by the file format.
-    pub fn to_file(&self) -> Boundary {
+    pub fn to_file(&self, dof_map: &DofMap) -> Boundary {
         Boundary {
             prescribed: self
                 .prescribed
                 .iter()
                 .map(|(&dof, &value)| DofValue {
-                    node: dof.node(),
-                    component: dof.component() as u8,
+                    node: dof_map.node_of(dof),
+                    component: dof_map.component_of(dof) as u8,
                     value,
                 })
                 .collect(),
@@ -114,8 +116,8 @@ impl BoundaryConditions {
                 .forces
                 .iter()
                 .map(|(&dof, &value)| DofValue {
-                    node: dof.node(),
-                    component: dof.component() as u8,
+                    node: dof_map.node_of(dof),
+                    component: dof_map.component_of(dof) as u8,
                     value,
                 })
                 .collect(),
@@ -123,8 +125,8 @@ impl BoundaryConditions {
                 .links
                 .iter()
                 .map(|link| DofLink {
-                    slave: dof_ref(link.slave),
-                    master: dof_ref(link.master),
+                    slave: dof_ref(link.slave, dof_map),
+                    master: dof_ref(link.master, dof_map),
                     offset: link.offset,
                 })
                 .collect(),
@@ -132,18 +134,26 @@ impl BoundaryConditions {
     }
 
     /// Build from the node-based file representation. Components that the
-    /// current 2D solver does not know (for example `Uz`) are rejected instead
-    /// of being silently dropped.
+    /// analysis does not have (for example `Uz` in a plane model) are rejected
+    /// instead of being silently dropped.
     pub fn from_file(
         boundary: &Boundary,
         node_count: usize,
+        analysis: Analysis,
     ) -> Result<Self, crate::error::FemError> {
+        let dofs_per_node = analysis.dofs_per_node();
         let mut bc = Self::default();
         for entry in &boundary.prescribed {
-            bc.set_prescribed(dof_from_file(entry, node_count)?, entry.value);
+            bc.set_prescribed(
+                dof_from_file(entry, node_count, dofs_per_node)?,
+                entry.value,
+            );
         }
         for entry in &boundary.forces {
-            bc.set_force(dof_from_file(entry, node_count)?, entry.value);
+            bc.set_force(
+                dof_from_file(entry, node_count, dofs_per_node)?,
+                entry.value,
+            );
         }
         for link in &boundary.links {
             if !link.offset.is_finite() {
@@ -152,8 +162,18 @@ impl BoundaryConditions {
                 ));
             }
             bc.add_link(
-                dof_from_parts(link.slave.node, link.slave.component, node_count)?,
-                dof_from_parts(link.master.node, link.master.component, node_count)?,
+                dof_from_parts(
+                    link.slave.node,
+                    link.slave.component,
+                    node_count,
+                    dofs_per_node,
+                )?,
+                dof_from_parts(
+                    link.master.node,
+                    link.master.component,
+                    node_count,
+                    dofs_per_node,
+                )?,
                 link.offset,
             );
         }
@@ -161,21 +181,26 @@ impl BoundaryConditions {
     }
 }
 
-fn dof_ref(dof: DofId) -> DofRef {
+fn dof_ref(dof: DofId, dof_map: &DofMap) -> DofRef {
     DofRef {
-        node: dof.node(),
-        component: dof.component() as u8,
+        node: dof_map.node_of(dof),
+        component: dof_map.component_of(dof) as u8,
     }
 }
 
-fn dof_from_file(entry: &DofValue, node_count: usize) -> Result<DofId, crate::error::FemError> {
-    dof_from_parts(entry.node, entry.component, node_count)
+fn dof_from_file(
+    entry: &DofValue,
+    node_count: usize,
+    dofs_per_node: usize,
+) -> Result<DofId, crate::error::FemError> {
+    dof_from_parts(entry.node, entry.component, node_count, dofs_per_node)
 }
 
 fn dof_from_parts(
     node: NodeId,
     component: u8,
     node_count: usize,
+    dofs_per_node: usize,
 ) -> Result<DofId, crate::error::FemError> {
     let node_index = node.index();
     let component = component as usize;
@@ -186,12 +211,11 @@ fn dof_from_parts(
             node.0
         )));
     }
-    if component >= DOFS_PER_NODE {
+    if component >= dofs_per_node {
         return Err(crate::error::FemError::InvalidInput(format!(
-            "boundary condition uses component {} but the 2D solver only has {DOFS_PER_NODE}",
-            component
+            "boundary condition uses component {component} but the analysis only has {dofs_per_node} DOFs per node"
         )));
     }
 
-    Ok(DofId((node_index * DOFS_PER_NODE + component) as u32))
+    Ok(DofId((node_index * dofs_per_node + component) as u32))
 }

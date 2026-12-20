@@ -1,7 +1,7 @@
 use faer::sparse::Triplet;
 use fem_types::model::Model;
 
-use crate::dof::{DofId, DofMap};
+use crate::dof::DofMap;
 use crate::element::ElementKernel;
 use crate::error::FemError;
 use crate::material::{MaterialExt, SectionExt};
@@ -19,17 +19,25 @@ pub fn assemble(model: &Model) -> Result<Assembly, FemError> {
     let mesh = &model.mesh;
     mesh.validate()?;
 
+    if mesh.dimension() != Some(model.analysis.dimension()) {
+        return Err(FemError::AnalysisMismatch(format!(
+            "the mesh is {}-dimensional but the model analysis is {:?}",
+            mesh.dimension().unwrap_or(0),
+            model.analysis
+        )));
+    }
+
     model
         .validate_sections()
         .map_err(|error| FemError::InvalidMaterial(error.to_string()))?;
     for section in &model.sections {
-        section.validate(model.plane_model)?;
+        section.validate(model.analysis)?;
     }
     for material in &model.materials {
-        material.validate(model.plane_model)?;
+        material.validate(model.analysis)?;
     }
 
-    let dof_map = DofMap::new(mesh.nodes.len());
+    let dof_map = DofMap::from_analysis(mesh.nodes.len(), model.analysis);
     let mut triplets = Vec::with_capacity(mesh.elements.len() * 144);
 
     for (element_index, element) in mesh.elements.iter().enumerate() {
@@ -45,14 +53,15 @@ pub fn assemble(model: &Model) -> Result<Assembly, FemError> {
             mesh,
             material,
             section,
-            model.plane_model,
+            model.analysis,
         )?;
         let k = kernel.stiffness()?;
-        let dofs: Vec<DofId> = element
-            .nodes()
-            .iter()
-            .flat_map(|&node| [dof_map.dof(node, 0), dof_map.dof(node, 1)])
-            .collect();
+        let mut dofs = Vec::with_capacity(kernel.ndof());
+        for &node in element.nodes() {
+            for component in 0..dof_map.dofs_per_node() {
+                dofs.push(dof_map.dof(node, component));
+            }
+        }
         debug_assert_eq!(dofs.len(), kernel.ndof());
         debug_assert_eq!((k.nrows(), k.ncols()), (dofs.len(), dofs.len()));
 

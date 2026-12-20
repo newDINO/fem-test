@@ -1,6 +1,6 @@
 use eframe::egui;
 use fem_solver::{
-    Element, MaterialExt, MaterialId, NodeId, PlaneModel, SectionAssignment, SectionExt,
+    Analysis, Element, MaterialExt, MaterialId, NodeId, PlaneModel, SectionAssignment, SectionExt,
 };
 
 use super::FemApp;
@@ -54,6 +54,23 @@ impl FemApp {
             }
         });
 
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(!busy, egui::Button::new("3D 示例"))
+                .on_hover_text("加载程序生成的四面体悬臂梁示例")
+                .clicked()
+            {
+                self.load_3d_example();
+            }
+            if ui
+                .add_enabled(!busy, egui::Button::new("2D 示例"))
+                .on_hover_text("加载内置的平面薄板 STL 示例")
+                .clicked()
+            {
+                self.load_2d_example();
+            }
+        });
+
         if has_mesh {
             ui.separator();
             ui.heading("网格");
@@ -66,7 +83,7 @@ impl FemApp {
             });
             if ui
                 .add_enabled(can_promote, egui::Button::new("升级为二次三角形（T6）"))
-                .on_disabled_hover_text("当前网格已是二次三角形（Tri6）")
+                .on_disabled_hover_text("只有线性三角形（Tri3）网格可以升级为二次三角形")
                 .clicked()
             {
                 self.promote_mesh_to_tri6();
@@ -163,25 +180,29 @@ impl FemApp {
             }
         }
 
-        let mut selected_plane_model = self.plane_model;
-        egui::ComboBox::from_id_salt("plane_model")
-            .selected_text(plane_model_label(selected_plane_model))
-            .show_ui(ui, |ui| {
-                for option in [PlaneModel::PlaneStress, PlaneModel::PlaneStrain] {
-                    ui.selectable_value(
-                        &mut selected_plane_model,
-                        option,
-                        plane_model_label(option),
-                    );
-                }
-            });
-        if selected_plane_model != self.plane_model {
-            self.plane_model = selected_plane_model;
-            material_changed = true;
-        }
-        ui.small("平面应力 / 平面应变是全局分析设置。");
-        if self.plane_model == PlaneModel::PlaneStrain {
-            ui.small("平面应变按单位厚度计算，截面厚度被忽略。");
+        if let Analysis::Plane(plane_model) = self.analysis {
+            let mut selected_plane_model = plane_model;
+            egui::ComboBox::from_id_salt("plane_model")
+                .selected_text(plane_model_label(selected_plane_model))
+                .show_ui(ui, |ui| {
+                    for option in [PlaneModel::PlaneStress, PlaneModel::PlaneStrain] {
+                        ui.selectable_value(
+                            &mut selected_plane_model,
+                            option,
+                            plane_model_label(option),
+                        );
+                    }
+                });
+            if selected_plane_model != plane_model {
+                self.analysis = Analysis::Plane(selected_plane_model);
+                material_changed = true;
+            }
+            ui.small("平面应力 / 平面应变是全局分析设置。");
+            if plane_model == PlaneModel::PlaneStrain {
+                ui.small("平面应变按单位厚度计算，截面厚度被忽略。");
+            }
+        } else {
+            ui.small("三维实体分析（Tet4）：每个节点 3 个自由度，截面厚度不参与计算。");
         }
 
         ui.separator();
@@ -209,8 +230,8 @@ impl FemApp {
             .map(|(index, _)| (MaterialId(index as u32), format!("#{index}")))
             .collect();
         let section_index = self.section_index.min(self.sections.len() - 1);
+        let plane_stress = matches!(self.analysis, Analysis::Plane(PlaneModel::PlaneStress));
         {
-            let plane_model = self.plane_model;
             let section = &mut self.sections[section_index];
             ui.horizontal(|ui| {
                 ui.label("材料");
@@ -228,7 +249,7 @@ impl FemApp {
                 ui.label("厚度");
                 material_changed |= ui
                     .add_enabled(
-                        plane_model == PlaneModel::PlaneStress,
+                        plane_stress,
                         egui::DragValue::new(&mut section.thickness).speed(0.1),
                     )
                     .changed();
@@ -241,7 +262,7 @@ impl FemApp {
             self.invalidate_result();
         }
         for (index, material) in self.materials.iter().enumerate() {
-            if let Err(error) = material.validate(self.plane_model) {
+            if let Err(error) = material.validate(self.analysis) {
                 ui.colored_label(
                     egui::Color32::from_rgb(220, 80, 60),
                     format!("材料 #{index}：{error}"),
@@ -249,7 +270,7 @@ impl FemApp {
             }
         }
         for (index, section) in self.sections.iter().enumerate() {
-            if let Err(error) = section.validate(self.plane_model) {
+            if let Err(error) = section.validate(self.analysis) {
                 ui.colored_label(
                     egui::Color32::from_rgb(220, 80, 60),
                     format!("截面 #{index}：{error}"),
@@ -284,6 +305,12 @@ impl FemApp {
                 ui.checkbox(&mut self.edit_constrain_y, "约束 Uy");
                 ui.add(egui::DragValue::new(&mut self.edit_uy).speed(0.01));
             });
+            if self.analysis.is_3d() {
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut self.edit_constrain_z, "约束 Uz");
+                    ui.add(egui::DragValue::new(&mut self.edit_uz).speed(0.01));
+                });
+            }
             if ui.button("应用约束").clicked() {
                 self.apply_constraints();
             }
@@ -296,6 +323,10 @@ impl FemApp {
                 ui.add(egui::DragValue::new(&mut self.edit_fx).speed(1.0));
                 ui.label("Fy");
                 ui.add(egui::DragValue::new(&mut self.edit_fy).speed(1.0));
+                if self.analysis.is_3d() {
+                    ui.label("Fz");
+                    ui.add(egui::DragValue::new(&mut self.edit_fz).speed(1.0));
+                }
             });
             if ui.button("应用节点力").clicked() {
                 self.apply_forces();

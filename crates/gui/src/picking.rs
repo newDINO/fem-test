@@ -1,26 +1,42 @@
 use eframe::egui;
 use fem_solver::{Mesh, NodeId};
 
-use crate::camera::Camera2d;
+use crate::camera::Camera;
 
 pub fn pick_node(
     mesh: &Mesh,
-    camera: &Camera2d,
+    camera: &Camera,
     viewport: egui::Rect,
     cursor: egui::Pos2,
     radius_px: f32,
 ) -> Option<NodeId> {
     let radius_sq = radius_px * radius_px;
+    let basis = camera.basis();
     let mut best = None;
     let mut best_dist = f32::INFINITY;
+    let mut best_depth = f64::NEG_INFINITY;
 
     for (index, node) in mesh.nodes.iter().enumerate() {
-        let p = camera.world_to_screen([node.position[0], node.position[1]], viewport);
+        let p = camera.world_to_screen(node.position, viewport);
         let d = p - cursor;
         let d2 = d.x * d.x + d.y * d.y;
-        if d2 <= radius_sq && d2 < best_dist {
+        if d2 > radius_sq {
+            continue;
+        }
+        let depth = {
+            let relative = [
+                node.position[0] - basis.target[0],
+                node.position[1] - basis.target[1],
+                node.position[2] - basis.target[2],
+            ];
+            relative[0] * basis.eye[0] + relative[1] * basis.eye[1] + relative[2] * basis.eye[2]
+        };
+        let closer_screen = d2 < best_dist - 1e-4;
+        let same_screen_but_closer = (d2 - best_dist).abs() <= 1e-4 && depth > best_depth;
+        if closer_screen || same_screen_but_closer {
             best = Some(NodeId(index as u32));
             best_dist = d2;
+            best_depth = depth;
         }
     }
     best
@@ -32,7 +48,7 @@ pub fn pick_node(
 /// viewport cannot select nodes that are not visible.
 pub fn pick_nodes_in_rect(
     mesh: &Mesh,
-    camera: &Camera2d,
+    camera: &Camera,
     viewport: egui::Rect,
     rect: egui::Rect,
 ) -> Vec<NodeId> {
@@ -45,7 +61,7 @@ pub fn pick_nodes_in_rect(
         .iter()
         .enumerate()
         .filter(|(_, node)| {
-            let p = camera.world_to_screen([node.position[0], node.position[1]], viewport);
+            let p = camera.world_to_screen(node.position, viewport);
             rect.contains(p)
         })
         .map(|(index, _)| NodeId(index as u32))
@@ -78,10 +94,11 @@ mod tests {
         egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(200.0, 100.0))
     }
 
-    fn camera() -> Camera2d {
-        Camera2d {
-            center: [0.0, 0.0],
+    fn camera() -> Camera {
+        Camera {
+            target: [0.0; 3],
             scale: 10.0,
+            mode: crate::camera::CameraMode::Planar,
         }
     }
 
