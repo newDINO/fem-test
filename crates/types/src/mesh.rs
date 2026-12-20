@@ -36,16 +36,24 @@ pub enum ElementKind {
     Tri3,
     Tri6,
     Tet4,
+    Tet10,
 }
 
 impl ElementKind {
     pub const fn dimension(self) -> usize {
         match self {
             Self::Tri3 | Self::Tri6 => 2,
-            Self::Tet4 => 3,
+            Self::Tet4 | Self::Tet10 => 3,
         }
     }
 }
+
+/// Local edge order shared by tetrahedral elements `(0-1, 1-2, 2-0, 0-3, 1-3, 2-3)`.
+pub const TET_EDGES: [[usize; 2]; 6] = [[0, 1], [1, 2], [2, 0], [0, 3], [1, 3], [2, 3]];
+
+/// The four triangular faces of a positively oriented tetrahedron, with
+/// outward-facing node order. A negatively oriented element reverses each face.
+pub const TET_FACES: [[usize; 3]; 4] = [[1, 2, 3], [0, 3, 2], [0, 1, 3], [0, 2, 1]];
 
 /// One finite element.
 ///
@@ -55,14 +63,19 @@ impl ElementKind {
 ///
 /// Node ordering for [`Element::Tet4`]: four vertices `(0, 1, 2, 3)`. A
 /// positive signed volume is `dot(p1 - p0, cross(p2 - p0, p3 - p0)) > 0`.
-/// Elements are stored in a single ordered list so that [`ElemId`], section
-/// assignments, results and rendering all share one index.
+///
+/// Node ordering for [`Element::Tet10`]: the first four nodes are the vertices
+/// `(0, 1, 2, 3)` and the last six nodes are the midpoints of the edges in
+/// [`TET_EDGES`] order `(0-1, 1-2, 2-0, 0-3, 1-3, 2-3)`. Elements are stored
+/// in a single ordered list so that [`ElemId`], section assignments, results
+/// and rendering all share one index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Element {
     Tri3([NodeId; 3]),
     Tri6([NodeId; 6]),
     Tet4([NodeId; 4]),
+    Tet10([NodeId; 10]),
 }
 
 impl Element {
@@ -71,6 +84,7 @@ impl Element {
             Self::Tri3(_) => ElementKind::Tri3,
             Self::Tri6(_) => ElementKind::Tri6,
             Self::Tet4(_) => ElementKind::Tet4,
+            Self::Tet10(_) => ElementKind::Tet10,
         }
     }
 
@@ -83,6 +97,7 @@ impl Element {
             Self::Tri3(_) => 3,
             Self::Tri6(_) => 6,
             Self::Tet4(_) => 4,
+            Self::Tet10(_) => 10,
         }
     }
 
@@ -91,6 +106,7 @@ impl Element {
             Self::Tri3(nodes) => nodes,
             Self::Tri6(nodes) => nodes,
             Self::Tet4(nodes) => nodes,
+            Self::Tet10(nodes) => nodes,
         }
     }
 
@@ -108,14 +124,20 @@ impl Element {
                 ([nodes[1], nodes[2]], Some(nodes[4])),
                 ([nodes[2], nodes[0]], Some(nodes[5])),
             ],
-            Self::Tet4(nodes) => vec![
-                ([nodes[0], nodes[1]], None),
-                ([nodes[1], nodes[2]], None),
-                ([nodes[2], nodes[0]], None),
-                ([nodes[0], nodes[3]], None),
-                ([nodes[1], nodes[3]], None),
-                ([nodes[2], nodes[3]], None),
-            ],
+            Self::Tet4(nodes) => TET_EDGES
+                .iter()
+                .map(|edge| ([nodes[edge[0]], nodes[edge[1]]], None))
+                .collect(),
+            Self::Tet10(nodes) => TET_EDGES
+                .iter()
+                .enumerate()
+                .map(|(edge_index, edge)| {
+                    (
+                        [nodes[edge[0]], nodes[edge[1]]],
+                        Some(nodes[4 + edge_index]),
+                    )
+                })
+                .collect(),
         }
     }
 }
@@ -295,6 +317,12 @@ impl Mesh {
                         return Err(MeshError::DegenerateElement { element: index });
                     }
                 }
+                Element::Tet10(tet) => {
+                    let coords = self.node_coords(tet);
+                    if !valid_tet10_mapping(&coords, volume_tolerance) {
+                        return Err(MeshError::DegenerateElement { element: index });
+                    }
+                }
             }
 
             for (vertices, midside) in element.edges() {
@@ -352,6 +380,51 @@ impl Mesh {
 
             elements.push(Element::Tri6([
                 tri[0], tri[1], tri[2], midside[0], midside[1], midside[2],
+            ]));
+        }
+
+        let mesh = Mesh { nodes, elements };
+        mesh.validate()?;
+        Ok(mesh)
+    }
+
+    /// Promote a purely linear tetrahedral mesh to straight-sided quadratic
+    /// tetrahedra by inserting one shared midpoint node per unique edge.
+    pub fn promote_to_tet10(&self) -> Result<Mesh, MeshError> {
+        self.validate()?;
+
+        let mut nodes = self.nodes.clone();
+        let mut midpoint_by_edge: BTreeMap<(u32, u32), NodeId> = BTreeMap::new();
+        let mut elements = Vec::with_capacity(self.elements.len());
+
+        for (index, element) in self.elements.iter().enumerate() {
+            let Element::Tet4(tet) = element else {
+                return Err(MeshError::ExpectedLinearTetrahedron { element: index });
+            };
+
+            let mut midside = [NodeId(0); 6];
+            for (edge_index, [a_index, b_index]) in TET_EDGES.iter().enumerate() {
+                let a = tet[*a_index];
+                let b = tet[*b_index];
+                let key = (a.0.min(b.0), a.0.max(b.0));
+                midside[edge_index] = *midpoint_by_edge.entry(key).or_insert_with(|| {
+                    let pa = self.nodes[a.index()].position;
+                    let pb = self.nodes[b.index()].position;
+                    let id = NodeId(nodes.len() as u32);
+                    nodes.push(Node {
+                        position: [
+                            0.5 * (pa[0] + pb[0]),
+                            0.5 * (pa[1] + pb[1]),
+                            0.5 * (pa[2] + pb[2]),
+                        ],
+                    });
+                    id
+                });
+            }
+
+            elements.push(Element::Tet10([
+                tet[0], tet[1], tet[2], tet[3], midside[0], midside[1], midside[2], midside[3],
+                midside[4], midside[5],
             ]));
         }
 
@@ -426,6 +499,81 @@ pub fn tri6_shape_derivatives(u: f64, v: f64) -> ([f64; 6], [f64; 6]) {
     (du, dv)
 }
 
+/// Check that the isoparametric Tet10 mapping has a valid Jacobian at the
+/// vertices, edge midpoints, face centroids and centroid.
+fn valid_tet10_mapping(coords: &[[f64; 3]; 10], tolerance: f64) -> bool {
+    const SAMPLES: [[f64; 4]; 15] = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+        [0.5, 0.5, 0.0, 0.0],
+        [0.0, 0.5, 0.5, 0.0],
+        [0.5, 0.0, 0.5, 0.0],
+        [0.5, 0.0, 0.0, 0.5],
+        [0.0, 0.5, 0.0, 0.5],
+        [0.0, 0.0, 0.5, 0.5],
+        [1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0, 0.0],
+        [1.0 / 3.0, 1.0 / 3.0, 0.0, 1.0 / 3.0],
+        [1.0 / 3.0, 0.0, 1.0 / 3.0, 1.0 / 3.0],
+        [0.0, 1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0],
+        [0.25, 0.25, 0.25, 0.25],
+    ];
+
+    let mut sign = 0.0_f64;
+    for l in SAMPLES {
+        let derivatives = tet10_shape_derivatives(l);
+        let mut jacobian = [[0.0_f64; 3]; 3];
+        for i in 0..10 {
+            for row in 0..3 {
+                for column in 0..3 {
+                    jacobian[row][column] += coords[i][row] * derivatives[i][column];
+                }
+            }
+        }
+        let det = jacobian[0][0]
+            * (jacobian[1][1] * jacobian[2][2] - jacobian[1][2] * jacobian[2][1])
+            - jacobian[0][1] * (jacobian[1][0] * jacobian[2][2] - jacobian[1][2] * jacobian[2][0])
+            + jacobian[0][2] * (jacobian[1][0] * jacobian[2][1] - jacobian[1][1] * jacobian[2][0]);
+        if !det.is_finite() || det.abs() <= tolerance {
+            return false;
+        }
+        if sign == 0.0 {
+            sign = det.signum();
+        } else if det.signum() != sign {
+            return false;
+        }
+    }
+    true
+}
+
+/// Derivatives of the ten Tet10 shape functions with respect to the reference
+/// coordinates `(r, s, t) = (L2, L3, L4)`, returned per local node in order
+/// `[dN/dr, dN/ds, dN/dt]`. `l = [L1, L2, L3, L4]` are barycentric
+/// coordinates; the first four local nodes are the vertices and nodes 4..9
+/// are the edge midpoints in [`TET_EDGES`] order.
+pub fn tet10_shape_derivatives(l: [f64; 4]) -> [[f64; 3]; 10] {
+    let mut d_ld = [[0.0_f64; 4]; 10];
+    for i in 0..4 {
+        d_ld[i][i] = 4.0 * l[i] - 1.0;
+    }
+    for (edge_index, [a, b]) in TET_EDGES.iter().enumerate() {
+        let node = 4 + edge_index;
+        d_ld[node][*a] = 4.0 * l[*b];
+        d_ld[node][*b] = 4.0 * l[*a];
+    }
+
+    let mut derivatives = [[0.0_f64; 3]; 10];
+    for i in 0..10 {
+        derivatives[i] = [
+            d_ld[i][1] - d_ld[i][0],
+            d_ld[i][2] - d_ld[i][0],
+            d_ld[i][3] - d_ld[i][0],
+        ];
+    }
+    derivatives
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MeshError {
     Empty,
@@ -435,6 +583,7 @@ pub enum MeshError {
     MixedDimensions { element: usize },
     NonConformingEdge { element: usize },
     ExpectedLinearTriangle { element: usize },
+    ExpectedLinearTetrahedron { element: usize },
 }
 
 impl fmt::Display for MeshError {
@@ -464,6 +613,12 @@ impl fmt::Display for MeshError {
                 write!(
                     f,
                     "element {element} is not a linear triangle; only Tri3 meshes can be promoted"
+                )
+            }
+            Self::ExpectedLinearTetrahedron { element } => {
+                write!(
+                    f,
+                    "element {element} is not a linear tetrahedron; only Tet4 meshes can be promoted"
                 )
             }
         }

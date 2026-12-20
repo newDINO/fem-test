@@ -21,8 +21,8 @@ pub use material::{
     PlaneModel, SectionExt,
 };
 pub use mesh::{
-    Bounds3, ElemId, Element, ElementKind, Mesh, MeshError, Node, NodeId, Stress, signed_area2,
-    signed_volume6, tri6_shape_derivatives,
+    Bounds3, ElemId, Element, ElementKind, Mesh, MeshError, Node, NodeId, Stress, TET_EDGES,
+    TET_FACES, signed_area2, signed_volume6, tet10_shape_derivatives, tri6_shape_derivatives,
 };
 pub use result::{ElementStress, SolveResult, StressSample, StressValue, von_mises_stress};
 pub use solve::solve;

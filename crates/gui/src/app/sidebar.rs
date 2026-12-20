@@ -74,19 +74,36 @@ impl FemApp {
         if has_mesh {
             ui.separator();
             ui.heading("网格");
-            let can_promote = self.mesh.as_ref().is_some_and(|mesh| {
-                !mesh.elements.is_empty()
-                    && mesh
-                        .elements
-                        .iter()
-                        .all(|element| matches!(element, Element::Tri3(_)))
-            });
-            if ui
-                .add_enabled(can_promote, egui::Button::new("升级为二次三角形（T6）"))
-                .on_disabled_hover_text("只有线性三角形（Tri3）网格可以升级为二次三角形")
-                .clicked()
-            {
-                self.promote_mesh_to_tri6();
+            if self.analysis.is_3d() {
+                let can_promote = self.mesh.as_ref().is_some_and(|mesh| {
+                    !mesh.elements.is_empty()
+                        && mesh
+                            .elements
+                            .iter()
+                            .all(|element| matches!(element, Element::Tet4(_)))
+                });
+                if ui
+                    .add_enabled(can_promote, egui::Button::new("升级为二次四面体（T10）"))
+                    .on_disabled_hover_text("只有线性四面体（Tet4）网格可以升级为二次四面体")
+                    .clicked()
+                {
+                    self.promote_mesh_to_tet10();
+                }
+            } else {
+                let can_promote = self.mesh.as_ref().is_some_and(|mesh| {
+                    !mesh.elements.is_empty()
+                        && mesh
+                            .elements
+                            .iter()
+                            .all(|element| matches!(element, Element::Tri3(_)))
+                });
+                if ui
+                    .add_enabled(can_promote, egui::Button::new("升级为二次三角形（T6）"))
+                    .on_disabled_hover_text("只有线性三角形（Tri3）网格可以升级为二次三角形")
+                    .clicked()
+                {
+                    self.promote_mesh_to_tri6();
+                }
             }
             ui.small(
                 "二次化会为每条边插入共享中点节点；原有节点上的边界条件保留，结果需重新求解。",

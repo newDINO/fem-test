@@ -187,3 +187,131 @@ fn degenerate_tet4_and_mixed_dimension_meshes_are_rejected() {
         MeshError::MixedDimensions { element: 2 }
     );
 }
+
+#[test]
+fn tet10_promotion_inserts_one_shared_midpoint_per_edge() {
+    let mesh = Mesh {
+        nodes: vec![
+            Node {
+                position: [0.0, 0.0, 0.0],
+            },
+            Node {
+                position: [1.0, 0.0, 0.0],
+            },
+            Node {
+                position: [0.0, 1.0, 0.0],
+            },
+            Node {
+                position: [0.0, 0.0, 1.0],
+            },
+            Node {
+                position: [1.0, 1.0, 1.0],
+            },
+        ],
+        elements: vec![
+            Element::Tet4([NodeId(0), NodeId(1), NodeId(2), NodeId(3)]),
+            Element::Tet4([NodeId(1), NodeId(2), NodeId(3), NodeId(4)]),
+        ],
+    };
+    mesh.validate().unwrap();
+    let promoted = mesh.promote_to_tet10().unwrap();
+    promoted.validate().unwrap();
+
+    // 5 vertices + 9 unique edges (6 + 6 - 3 shared face edges).
+    assert_eq!(promoted.nodes.len(), 14);
+    assert_eq!(promoted.elements.len(), 2);
+    assert_eq!(promoted.count_kind(fem_types::ElementKind::Tet4), 0);
+    assert_eq!(promoted.count_kind(fem_types::ElementKind::Tet10), 2);
+
+    let Element::Tet10(first) = promoted.elements[0] else {
+        panic!("expected Tet10");
+    };
+    let Element::Tet10(second) = promoted.elements[1] else {
+        panic!("expected Tet10");
+    };
+    // Local edge order: (0-1, 1-2, 2-0, 0-3, 1-3, 2-3).
+    // Edges (1-2), (2-3), and (3-1) are shared by the two tetrahedra.
+    assert_eq!(first[5], second[4]); // edge 1-2
+    assert_eq!(first[9], second[5]); // edge 2-3
+    assert_eq!(first[8], second[6]); // edge 1-3
+    let mid = promoted.node_position(first[4]);
+    assert!((mid[0] - 0.5).abs() < 1e-15);
+    assert!(mid[1].abs() < 1e-15 && mid[2].abs() < 1e-15);
+}
+
+#[test]
+fn tet10_promotion_rejects_non_linear_meshes() {
+    assert_eq!(
+        square_mesh().promote_to_tet10().unwrap_err(),
+        MeshError::ExpectedLinearTetrahedron { element: 0 }
+    );
+    let promoted = tetra_mesh().promote_to_tet10().unwrap();
+    assert_eq!(
+        promoted.promote_to_tet10().unwrap_err(),
+        MeshError::ExpectedLinearTetrahedron { element: 0 }
+    );
+}
+
+#[test]
+fn mixed_linear_and_quadratic_tetra_interface_is_rejected() {
+    let mesh = Mesh {
+        nodes: vec![
+            Node {
+                position: [0.0, 0.0, 0.0],
+            },
+            Node {
+                position: [1.0, 0.0, 0.0],
+            },
+            Node {
+                position: [0.0, 1.0, 0.0],
+            },
+            Node {
+                position: [0.0, 0.0, 1.0],
+            },
+            Node {
+                position: [1.0, 1.0, 1.0],
+            },
+            // Midpoints of the shared face edges between the two elements.
+            Node {
+                position: [0.5, 0.5, 0.0],
+            },
+            Node {
+                position: [0.0, 0.5, 0.5],
+            },
+            Node {
+                position: [0.5, 0.0, 0.5],
+            },
+            // Remaining edge midpoints of the second tetrahedron.
+            Node {
+                position: [1.0, 0.5, 0.5],
+            },
+            Node {
+                position: [0.5, 1.0, 0.5],
+            },
+            Node {
+                position: [0.5, 0.5, 1.0],
+            },
+        ],
+        elements: vec![
+            Element::Tet4([NodeId(0), NodeId(1), NodeId(2), NodeId(3)]),
+            Element::Tet10([
+                NodeId(1),
+                NodeId(2),
+                NodeId(3),
+                NodeId(4),
+                NodeId(5),
+                NodeId(6),
+                NodeId(7),
+                NodeId(8),
+                NodeId(9),
+                NodeId(10),
+            ]),
+        ],
+    };
+    // The quadratic element reuses face-edge midpoints that are absent from
+    // the linear neighbor, so validation must reject the non-conforming edge.
+    assert_eq!(
+        mesh.validate().unwrap_err(),
+        MeshError::NonConformingEdge { element: 1 }
+    );
+}

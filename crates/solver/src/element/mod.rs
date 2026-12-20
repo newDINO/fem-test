@@ -1,3 +1,4 @@
+pub mod tet10;
 pub mod tet4;
 pub mod tri3;
 pub mod tri6;
@@ -10,6 +11,7 @@ use crate::mesh::{Element, Mesh};
 use crate::result::StressValue;
 
 pub use tet4::{Tet4BMatrix, Tet4KMatrix, Tet4Kernel};
+pub use tet10::{TET10_NODE_LOCALS, Tet10BMatrix, Tet10KMatrix, Tet10Kernel};
 pub use tri3::{Tri3BMatrix, Tri3KMatrix, Tri3Kernel};
 pub use tri6::{TRI6_NODE_LOCALS, Tri6BMatrix, Tri6KMatrix, Tri6Kernel};
 
@@ -22,6 +24,7 @@ pub enum ElementKernel {
     Tri3(Tri3Kernel),
     Tri6(Tri6Kernel),
     Tet4(Tet4Kernel),
+    Tet10(Tet10Kernel),
 }
 
 impl ElementKernel {
@@ -54,6 +57,12 @@ impl ElementKernel {
                 material,
                 analysis,
             )?)),
+            (Element::Tet10(nodes), Analysis::Solid3D) => Ok(Self::Tet10(Tet10Kernel::new(
+                element_index,
+                mesh.node_coords(&nodes),
+                material,
+                analysis,
+            )?)),
             (element, analysis) => Err(FemError::AnalysisMismatch(format!(
                 "element {element_index} is a {:?} element but the model uses {analysis:?}",
                 element.kind()
@@ -66,6 +75,7 @@ impl ElementKernel {
             Self::Tri3(_) => 3,
             Self::Tri6(_) => 6,
             Self::Tet4(_) => 4,
+            Self::Tet10(_) => 10,
         }
     }
 
@@ -74,6 +84,7 @@ impl ElementKernel {
             Self::Tri3(_) => 6,
             Self::Tri6(_) => 12,
             Self::Tet4(_) => 12,
+            Self::Tet10(_) => 30,
         }
     }
 
@@ -103,6 +114,14 @@ impl ElementKernel {
                     k.iter().copied(),
                 ))
             }
+            Self::Tet10(kernel) => {
+                let k = kernel.stiffness()?;
+                Ok(DMatrix::from_iterator(
+                    k.nrows(),
+                    k.ncols(),
+                    k.iter().copied(),
+                ))
+            }
         }
     }
 
@@ -126,6 +145,10 @@ impl ElementKernel {
             Self::Tet4(kernel) => {
                 let ue = SVector::<f64, 12>::from_column_slice(local_displacement);
                 Ok(kernel.stress_samples(&ue))
+            }
+            Self::Tet10(kernel) => {
+                let ue = SVector::<f64, 30>::from_column_slice(local_displacement);
+                kernel.stress_samples(&ue)
             }
         }
     }

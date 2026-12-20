@@ -18,8 +18,8 @@ pub mod format;
 
 pub use material::{IsotropicMaterial, Material, MaterialId};
 pub use mesh::{
-    Bounds3, ElemId, Element, ElementKind, Mesh, MeshError, Node, NodeId, signed_area2,
-    signed_volume6,
+    Bounds3, ElemId, Element, ElementKind, Mesh, MeshError, Node, NodeId, TET_EDGES, TET_FACES,
+    signed_area2, signed_volume6, tet10_shape_derivatives,
 };
 pub use model::{Analysis, Model, PlaneModel};
 pub use result::{ElementStress, SolveResult, Stress, StressSample, StressValue, von_mises_stress};

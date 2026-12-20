@@ -40,6 +40,31 @@ impl FemApp {
         }
     }
 
+    pub(super) fn promote_mesh_to_tet10(&mut self) {
+        let Some(mesh) = self.mesh.as_ref() else {
+            return;
+        };
+        match mesh.promote_to_tet10() {
+            Ok(promoted) => {
+                let node_count = promoted.nodes.len();
+                let element_count = promoted.elements.len();
+                self.mesh = Some(promoted);
+                self.result = None;
+                self.selection.clear();
+                self.error = None;
+                self.status = format!(
+                    "已升级为二次四面体：{node_count} 个节点、{element_count} 个 Tet10 单元；请重新求解"
+                );
+                self.sync_editor_from_selection();
+                self.mark_dirty();
+            }
+            Err(error) => {
+                self.error = Some(error.to_string());
+                self.status = "网格二次化失败".to_owned();
+            }
+        }
+    }
+
     pub(super) fn deformation_scale_for(mesh: &Mesh, result: &SolveResult) -> f64 {
         let diagonal = mesh
             .bounds()

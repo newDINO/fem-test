@@ -33,8 +33,8 @@ impl StressSample {
 }
 
 /// Element stress result. A linear element has one constant sample; a
-/// quadratic triangle has several samples in local node order or at arbitrary
-/// reference points.
+/// quadratic element has one sample per local node (or arbitrary reference
+/// points).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ElementStress {
     pub element: ElemId,

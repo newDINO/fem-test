@@ -673,3 +673,106 @@ fn tet4_rejects_anisotropic_material_and_analysis_mismatch() {
         fem_solver::FemError::AnalysisMismatch(_)
     ));
 }
+
+#[test]
+fn tet10_uniform_strain_patch_test_matches_isotropic_constitutive_matrix() {
+    let mesh = single_tet4().promote_to_tet10().unwrap();
+    let model = tet4_model(mesh, Material::isotropic(1000.0, 0.25));
+    let strain = [0.01, -0.005, 0.002, 0.003, -0.001, 0.004];
+    let mut bc = BoundaryConditions::default();
+    let dofs = fem_solver::DofMap::from_analysis(model.mesh.nodes.len(), model.analysis);
+    for (index, node) in model.mesh.nodes.iter().enumerate() {
+        let p = node.position;
+        let ux = strain[0] * p[0] + 0.5 * strain[3] * p[1] + 0.5 * strain[5] * p[2];
+        let uy = 0.5 * strain[3] * p[0] + strain[1] * p[1] + 0.5 * strain[4] * p[2];
+        let uz = 0.5 * strain[5] * p[0] + 0.5 * strain[4] * p[1] + strain[2] * p[2];
+        let id = NodeId(index as u32);
+        bc.set_prescribed(dofs.dof(id, 0), ux);
+        bc.set_prescribed(dofs.dof(id, 1), uy);
+        bc.set_prescribed(dofs.dof(id, 2), uz);
+    }
+
+    let result = solve(&model, &bc).unwrap();
+    assert_eq!(result.dofs_per_node, 3);
+    assert_eq!(result.stresses[0].samples.len(), 10);
+    let d = model.materials[0].d_matrix_solid().unwrap();
+    let expected = d * nalgebra::Vector6::from_column_slice(&strain);
+    for sample in &result.stresses[0].samples {
+        for component in 0..6 {
+            assert!(
+                (sample.stress[component] - expected[component]).abs() < 1e-8,
+                "local {:?} component {component}: got {}, expected {}",
+                sample.local,
+                sample.stress[component],
+                expected[component]
+            );
+        }
+    }
+}
+
+#[test]
+fn tet10_quadratic_displacement_recovers_linear_stress() {
+    let mesh = single_tet4().promote_to_tet10().unwrap();
+    let model = tet4_model(mesh, Material::isotropic(1000.0, 0.25));
+    let mut bc = BoundaryConditions::default();
+    let dofs = fem_solver::DofMap::from_analysis(model.mesh.nodes.len(), model.analysis);
+    for (index, node) in model.mesh.nodes.iter().enumerate() {
+        let id = NodeId(index as u32);
+        bc.set_prescribed(dofs.dof(id, 0), 0.01 * node.position[0].powi(2));
+        bc.set_prescribed(dofs.dof(id, 1), 0.0);
+        bc.set_prescribed(dofs.dof(id, 2), 0.0);
+    }
+
+    let result = solve(&model, &bc).unwrap();
+    let d = model.materials[0].d_matrix_solid().unwrap();
+    for sample in &result.stresses[0].samples {
+        // In the straight unit tetrahedron physical x equals L2 = local[0].
+        let x = sample.local[0];
+        let expected = d * nalgebra::Vector6::new(0.02 * x, 0.0, 0.0, 0.0, 0.0, 0.0);
+        for component in 0..6 {
+            assert!(
+                (sample.stress[component] - expected[component]).abs() < 1e-8,
+                "local {:?} component {component}: got {}, expected {}",
+                sample.local,
+                sample.stress[component],
+                expected[component]
+            );
+        }
+    }
+}
+
+#[test]
+fn tet10_box_cantilever_solves_and_balances_reactions() {
+    let mesh = fem_meshgen::structured_box_tet4(2, 1, 1, [2.0, 1.0, 1.0])
+        .promote_to_tet10()
+        .unwrap();
+    let model = tet4_model(mesh, Material::isotropic(1000.0, 0.3));
+    let dofs = fem_solver::DofMap::from_analysis(model.mesh.nodes.len(), model.analysis);
+    let mut bc = BoundaryConditions::default();
+    let mut loaded = 0;
+    for (index, node) in model.mesh.nodes.iter().enumerate() {
+        let id = NodeId(index as u32);
+        if node.position[0].abs() < 1e-12 {
+            for component in 0..3 {
+                bc.set_prescribed(dofs.dof(id, component), 0.0);
+            }
+        }
+        if (node.position[0] - 2.0).abs() < 1e-12 && (node.position[2] - 1.0).abs() < 1e-12 {
+            loaded += 1;
+        }
+    }
+    for (index, node) in model.mesh.nodes.iter().enumerate() {
+        if (node.position[0] - 2.0).abs() < 1e-12 && (node.position[2] - 1.0).abs() < 1e-12 {
+            let id = NodeId(index as u32);
+            bc.set_force(dofs.dof(id, 1), -10.0 / loaded as f64);
+        }
+    }
+
+    let result = solve(&model, &bc).unwrap();
+    assert!(result.max_displacement > 0.0);
+    assert!(result.max_residual < 1e-6);
+    let total_y: f64 = (0..model.mesh.nodes.len())
+        .map(|i| result.reactions[i * 3 + 1])
+        .sum();
+    assert!((total_y - 10.0).abs() < 1e-6);
+}

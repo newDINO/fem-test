@@ -5,7 +5,10 @@ use std::sync::Arc;
 use bytemuck::{Pod, Zeroable};
 use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu};
-use fem_solver::{BoundaryConditions, DofMap, Element, Mesh, NodeId, SolveResult, signed_volume6};
+use fem_solver::{
+    BoundaryConditions, DofMap, Element, Mesh, NodeId, SolveResult, TET_EDGES, TET_FACES,
+    signed_volume6,
+};
 
 use crate::camera::ViewBasis;
 
@@ -152,37 +155,81 @@ fn shaded(color: [f32; 4], p0: [f64; 3], p1: [f64; 3], p2: [f64; 3], eye: [f64; 
     ]
 }
 
-/// Boundary triangular faces of a linear tetrahedral mesh, with the owning
-/// element index. Faces are oriented outward using the signed tet volume.
-fn tet4_boundary_faces(mesh: &Mesh) -> Vec<([NodeId; 3], usize)> {
-    const POSITIVE_FACES: [[usize; 3]; 4] = [[1, 2, 3], [0, 3, 2], [0, 1, 3], [0, 2, 1]];
-    let mut faces: BTreeMap<[u32; 3], (usize, [NodeId; 3], usize)> = BTreeMap::new();
+#[derive(Clone, Copy)]
+struct SurfaceFace {
+    /// Corners in slots 0..3; for quadratic faces slots 3..6 are the midside
+    /// nodes on edges `(0-1, 1-2, 2-0)` respectively.
+    nodes: [NodeId; 6],
+    /// Corresponding element-local node indices, used to look up nodal stress
+    /// samples for quadratic faces.
+    local_nodes: [usize; 6],
+    quadratic: bool,
+    element_index: usize,
+}
+
+fn edge_midside_local_index(a: usize, b: usize) -> Option<usize> {
+    TET_EDGES
+        .iter()
+        .position(|edge| (edge[0] == a && edge[1] == b) || (edge[0] == b && edge[1] == a))
+        .map(|edge_index| 4 + edge_index)
+}
+
+/// Boundary triangular faces of a tetrahedral mesh (Tet4 or Tet10), with the
+/// owning element index. Faces are oriented outward using the signed tet
+/// volume and deduplicated by their corner nodes.
+fn boundary_surface_faces(mesh: &Mesh) -> Vec<SurfaceFace> {
+    let mut faces: BTreeMap<[u32; 3], (usize, SurfaceFace)> = BTreeMap::new();
 
     for (element_index, element) in mesh.elements.iter().enumerate() {
-        let Element::Tet4(tet) = *element else {
-            continue;
+        let (corner_nodes, quadratic, nodes10) = match *element {
+            Element::Tet4(tet) => (tet, false, None),
+            Element::Tet10(tet) => ([tet[0], tet[1], tet[2], tet[3]], true, Some(tet)),
+            _ => continue,
         };
-        let coords = mesh.node_coords(&tet);
+        let coords = corner_nodes.map(|id| mesh.node_position(id));
         let positive = signed_volume6(coords[0], coords[1], coords[2], coords[3]) >= 0.0;
-        for indices in POSITIVE_FACES {
-            let mut face = [tet[indices[0]], tet[indices[1]], tet[indices[2]]];
+
+        for template in TET_FACES {
+            let mut corner_indices = template;
             if !positive {
-                face.swap(1, 2);
+                corner_indices.swap(1, 2);
             }
-            let mut key = [face[0].0, face[1].0, face[2].0];
+            let [a, b, c] = corner_indices;
+            let corners = [corner_nodes[a], corner_nodes[b], corner_nodes[c]];
+            let mut face = SurfaceFace {
+                nodes: [
+                    corners[0], corners[1], corners[2], corners[0], corners[0], corners[0],
+                ],
+                local_nodes: [a, b, c, a, a, a],
+                quadratic,
+                element_index,
+            };
+            if quadratic {
+                let Some(tet10) = nodes10 else {
+                    continue;
+                };
+                for (slot, (first, second)) in [(3, (a, b)), (4, (b, c)), (5, (c, a))] {
+                    let Some(local) = edge_midside_local_index(first, second) else {
+                        continue;
+                    };
+                    face.nodes[slot] = tet10[local];
+                    face.local_nodes[slot] = local;
+                }
+            }
+            let mut key = [corners[0].0, corners[1].0, corners[2].0];
             key.sort_unstable();
             if let Some(entry) = faces.get_mut(&key) {
                 entry.0 += 1;
             } else {
-                faces.insert(key, (1, face, element_index));
+                faces.insert(key, (1, face));
             }
         }
     }
 
     faces
         .into_values()
-        .filter(|(count, _, _)| *count == 1)
-        .map(|(_, face, element_index)| (face, element_index))
+        .filter(|(count, _)| *count == 1)
+        .map(|(_, face)| face)
         .collect()
 }
 
@@ -329,19 +376,78 @@ pub fn build_render_data(
                     );
                 }
             }
-            Element::Tet4(_) => {}
+            Element::Tet4(_) | Element::Tet10(_) => {}
         }
     }
 
-    let boundary_faces = tet4_boundary_faces(mesh);
-    for &(face, element_index) in &boundary_faces {
-        let color = result
-            .and_then(|result| result.stresses.get(element_index))
-            .and_then(|stress| stress.samples.first())
-            .map_or(default_color, |sample| color_for_vm(sample.von_mises));
-        let p = [position(face[0]), position(face[1]), position(face[2])];
-        let lit = shaded(color, p[0], p[1], p[2], view.eye);
-        push_triangle(&mut triangles, p[0], p[1], p[2], lit, lit, lit, view);
+    let boundary_faces = boundary_surface_faces(mesh);
+    for face in &boundary_faces {
+        let samples = result
+            .and_then(|result| result.stresses.get(face.element_index))
+            .map(|stress| stress.samples.as_slice());
+        if face.quadratic {
+            let sample_color = |local_index: usize| -> [f32; 4] {
+                match samples {
+                    Some(samples) if samples.len() == 10 => {
+                        color_for_vm(samples[local_index].von_mises)
+                    }
+                    Some(samples) if !samples.is_empty() => color_for_vm(samples[0].von_mises),
+                    _ => default_color,
+                }
+            };
+            const SUBDIVISIONS: [[usize; 3]; 4] = [[0, 3, 5], [3, 1, 4], [5, 4, 2], [3, 4, 5]];
+            for sub in SUBDIVISIONS {
+                let p = [
+                    position(face.nodes[sub[0]]),
+                    position(face.nodes[sub[1]]),
+                    position(face.nodes[sub[2]]),
+                ];
+                let colors = [
+                    shaded(
+                        sample_color(face.local_nodes[sub[0]]),
+                        p[0],
+                        p[1],
+                        p[2],
+                        view.eye,
+                    ),
+                    shaded(
+                        sample_color(face.local_nodes[sub[1]]),
+                        p[0],
+                        p[1],
+                        p[2],
+                        view.eye,
+                    ),
+                    shaded(
+                        sample_color(face.local_nodes[sub[2]]),
+                        p[0],
+                        p[1],
+                        p[2],
+                        view.eye,
+                    ),
+                ];
+                push_triangle(
+                    &mut triangles,
+                    p[0],
+                    p[1],
+                    p[2],
+                    colors[0],
+                    colors[1],
+                    colors[2],
+                    view,
+                );
+            }
+        } else {
+            let color = samples
+                .and_then(|samples| samples.first())
+                .map_or(default_color, |sample| color_for_vm(sample.von_mises));
+            let p = [
+                position(face.nodes[0]),
+                position(face.nodes[1]),
+                position(face.nodes[2]),
+            ];
+            let lit = shaded(color, p[0], p[1], p[2], view.eye);
+            push_triangle(&mut triangles, p[0], p[1], p[2], lit, lit, lit, view);
+        }
     }
 
     // Painter's algorithm: draw far triangles first. The render pass is
@@ -359,10 +465,18 @@ pub fn build_render_data(
     if options.show_edges {
         if is_3d {
             let mut edges = BTreeSet::new();
-            for &(face, _) in &boundary_faces {
-                for i in 0..3 {
-                    let (a, b) = (face[i].0, face[(i + 1) % 3].0);
-                    edges.insert((a.min(b), a.max(b)));
+            let mut insert = |a: NodeId, b: NodeId| {
+                edges.insert((a.0.min(b.0), a.0.max(b.0)));
+            };
+            for face in &boundary_faces {
+                if face.quadratic {
+                    for (a, b) in [(0, 3), (3, 1), (1, 4), (4, 2), (2, 5), (5, 0)] {
+                        insert(face.nodes[a], face.nodes[b]);
+                    }
+                } else {
+                    for i in 0..3 {
+                        insert(face.nodes[i], face.nodes[(i + 1) % 3]);
+                    }
                 }
             }
             for (a, b) in edges {
@@ -766,7 +880,19 @@ mod tests {
         // of how many tetrahedra it was split into.
         assert_eq!(data.fill.len(), 12 * 3);
         assert!(!data.lines.is_empty());
-        assert_eq!(tet4_boundary_faces(&mesh).len(), 12);
+        assert_eq!(boundary_surface_faces(&mesh).len(), 12);
+
+        let quadratic = mesh.promote_to_tet10().unwrap();
+        let quadratic_data = build_render_data(
+            Some(&quadratic),
+            None,
+            &BoundaryConditions::default(),
+            &BTreeSet::new(),
+            RenderOptions::default(),
+            &view,
+        );
+        assert_eq!(boundary_surface_faces(&quadratic).len(), 12);
+        assert_eq!(quadratic_data.fill.len(), 12 * 4 * 3);
     }
 
     /// Smoke test for the WGSL shader and the wgpu pipeline descriptors.

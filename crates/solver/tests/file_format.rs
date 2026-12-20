@@ -264,3 +264,54 @@ fn tet4_model_with_uz_boundary_and_results_roundtrips() {
     let resolved_again = solve(&loaded_model, &loaded_bc).unwrap();
     assert!((resolved_again.max_displacement - result.max_displacement).abs() < 1e-12);
 }
+
+#[test]
+fn tet10_model_and_results_roundtrip() {
+    let mesh = fem_meshgen::structured_box_tet4(1, 1, 1, [1.0, 1.0, 1.0])
+        .promote_to_tet10()
+        .unwrap();
+    let model = Model::uniform(mesh, Analysis::Solid3D, Material::isotropic(1000.0, 0.3));
+    let dofs = DofMap::from_analysis(model.mesh.nodes.len(), model.analysis);
+    let mut bc = BoundaryConditions::default();
+    let mut loaded = 0;
+    for (index, node) in model.mesh.nodes.iter().enumerate() {
+        let id = NodeId(index as u32);
+        if node.position[0].abs() < 1e-12 {
+            for component in 0..3 {
+                bc.set_prescribed(dofs.dof(id, component), 0.0);
+            }
+        }
+        if (node.position[0] - 1.0).abs() < 1e-12 {
+            loaded += 1;
+        }
+    }
+    for (index, node) in model.mesh.nodes.iter().enumerate() {
+        if (node.position[0] - 1.0).abs() < 1e-12 {
+            let id = NodeId(index as u32);
+            bc.set_force(dofs.dof(id, 1), -1.0 / loaded as f64);
+        }
+    }
+
+    let result = solve(&model, &bc).unwrap();
+    assert_eq!(result.stresses[0].samples.len(), 10);
+    let file = format::File::from_model(model.clone())
+        .with_boundary(bc.to_file(&dofs))
+        .with_results(Results::from_solve(&result));
+    let decoded = format::read_bytes(&encode(&file)).unwrap();
+    let loaded_model = decoded.model().unwrap().unwrap();
+    assert_eq!(loaded_model, model);
+    assert_eq!(
+        loaded_model.mesh.count_kind(fem_types::ElementKind::Tet10),
+        6
+    );
+
+    let rebuilt = decoded
+        .results
+        .as_ref()
+        .unwrap()
+        .to_solve(&loaded_model)
+        .unwrap();
+    assert_eq!(rebuilt.stresses[0].samples.len(), 10);
+    assert!((rebuilt.max_displacement - result.max_displacement).abs() < 1e-15);
+    assert!((rebuilt.max_von_mises() - result.max_von_mises()).abs() < 1e-12);
+}
