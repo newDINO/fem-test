@@ -431,6 +431,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
+name = "dbvh"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0921be5d30a5d055f503bff619293eec29b5aa98221a8f37f7f5f8833ae6633b"
+
+[[package]]
 name = "defer"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -840,6 +846,7 @@ dependencies = [
 name = "fem-import"
 version = "0.1.0"
 dependencies = [
+ "dbvh",
  "fem-types",
  "stl_io",
  "thiserror 2.0.21",

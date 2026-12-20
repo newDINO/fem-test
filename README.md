@@ -60,7 +60,7 @@ crates/web/      # fem-web：wasm 入口与构建脚本
 assets/plate.stl # 内置 2D 示例网格
 ```
 
-`fem-types` 只依赖 serde，不引入线性代数；`fem-import` 只依赖 `fem-types` 和 `stl_io`；`fem-meshgen` 只依赖 `fem-types`。`fem-solver` 通过 `pub use` 重新导出这些类型，`fem_solver::Mesh` 等旧路径仍然可用。
+`fem-types` 只依赖 serde，不引入线性代数；`fem-import` 依赖 `fem-types`、`stl_io`，并用无额外依赖的 `dbvh` 为 3D 表面的多射线内外判定构建静态三角面 BVH；`fem-meshgen` 只依赖 `fem-types`。`fem-solver` 通过 `pub use` 重新导出这些类型，`fem_solver::Mesh` 等旧路径仍然可用。
 
 网格节点坐标统一为 `[f64; 3]`，2D 单元使用 x、y 分量。`Model.analysis` 显式区分 `Analysis::Plane(PlaneModel)` 与 `Analysis::Solid3D`，后者要求每个节点 3 个自由度且只接受 Tet4/Tet10 单元；同一网格不允许混用 2D 和 3D 单元。Tet10 节点顺序为 4 个顶点后接 `(0-1, 1-2, 2-0, 0-3, 1-3, 2-3)` 六条边的中点。
 

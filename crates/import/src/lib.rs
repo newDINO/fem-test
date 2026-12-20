@@ -1,8 +1,9 @@
 //! Mesh importers for the FEM workspace.
 //!
-//! This crate only depends on `fem-types` (plus the format-specific parser), so
-//! tools that generate meshes can use it without pulling in the solver's
-//! linear algebra stack. The project file format lives in `fem-types::format`.
+//! This crate only depends on `fem-types` (plus the format-specific parser and
+//! a small zero-dependency BVH for 3D ray queries), so tools that generate
+//! meshes can use it without pulling in the solver's linear algebra stack. The
+//! project file format lives in `fem-types::format`.
 
 use fem_types::MeshError;
 use thiserror::Error;

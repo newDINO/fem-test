@@ -44,7 +44,7 @@ impl FemApp {
                     ui.add(
                         egui::DragValue::new(&mut self.solid_interior_resolution)
                             .speed(1)
-                            .range(0..=64),
+                            .range(0..=100),
                     );
                     ui.label("最小质量阈值");
                     ui.add(

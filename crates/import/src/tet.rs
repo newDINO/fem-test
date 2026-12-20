@@ -17,6 +17,7 @@
 
 use std::collections::BTreeMap;
 
+use dbvh::{BoundingVolume, Bvh, RayCast, Vector};
 use fem_types::{Element, Mesh, Node, NodeId, TET_FACES, signed_volume6};
 
 use crate::ImportError;
@@ -102,8 +103,21 @@ pub fn tetrahedralize_surface_with_options(
     let center = bounds.center();
     let diagonal = bounds.diagonal().max(1e-12);
 
+    if options.interior_resolution > 100 {
+        return Err(ImportError::InvalidInput(
+            "interior resolution must be at most 100".to_owned(),
+        ));
+    }
+    let mut surface_index = None;
+    let interior_positions = if options.interior_resolution > 0 {
+        let index = SurfaceIndex::new(surface);
+        let points = sample_interior_points(surface, &index, options.interior_resolution, diagonal);
+        surface_index = Some(index);
+        points
+    } else {
+        Vec::new()
+    };
     let mut all_positions = surface.positions.clone();
-    let interior_positions = sample_interior_points(surface, options.interior_resolution, diagonal);
     let interior_points = interior_positions.len();
     all_positions.extend(interior_positions);
 
@@ -294,6 +308,14 @@ pub fn tetrahedralize_surface_with_options(
     // "Writing a Tetrahedralizer for Blender". The resulting boundary may not
     // coincide with the input triangles, but the tetrahedral mesh itself is
     // still a valid closed Tet4 mesh.
+    let fallback_index;
+    let surface_index = match &surface_index {
+        Some(index) => index,
+        None => {
+            fallback_index = SurfaceIndex::new(surface);
+            &fallback_index
+        }
+    };
     let mut kept_elements = Vec::new();
     let mut removed_exterior_tetrahedra = 0usize;
     for element in &candidate.elements {
@@ -306,7 +328,7 @@ pub fn tetrahedralize_surface_with_options(
             (a[1] + b[1] + c[1] + d[1]) * 0.25,
             (a[2] + b[2] + c[2] + d[2]) * 0.25,
         ];
-        if point_inside_surface(centroid, surface, diagonal) {
+        if point_inside_surface(centroid, surface_index, diagonal) {
             kept_elements.push(*element);
         } else {
             removed_exterior_tetrahedra += 1;
@@ -363,6 +385,7 @@ fn check_min_quality(min_quality: f64, threshold: f64) -> Result<(), ImportError
 /// Müller's Blender plugin.
 fn sample_interior_points(
     surface: &SurfaceMesh,
+    surface_index: &SurfaceIndex,
     resolution: usize,
     diagonal: f64,
 ) -> Vec<[f64; 3]> {
@@ -408,7 +431,7 @@ fn sample_interior_points(
                     bounds.min[1] + iy as f64 * spacing + jitter(1),
                     bounds.min[2] + iz as f64 * spacing + jitter(2),
                 ];
-                if !point_inside_surface(point, surface, diagonal) {
+                if !point_inside_surface(point, surface_index, diagonal) {
                     continue;
                 }
                 if distance_sq_to_surface(point, surface) <= min_clearance_sq {
@@ -654,6 +677,147 @@ fn verify_surface_conformity(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+struct CachedTriangle {
+    a: [f64; 3],
+    edge1: [f64; 3],
+    edge2: [f64; 3],
+    normal: [f64; 3],
+}
+
+#[derive(Clone, Copy, Debug)]
+struct BvhPoint([f64; 3]);
+
+impl Vector for BvhPoint {
+    fn distance_heuristic(&self, other: &Self) -> f32 {
+        dot(sub(self.0, other.0), sub(self.0, other.0)) as f32
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Aabb {
+    min: [f64; 3],
+    max: [f64; 3],
+}
+
+impl Aabb {
+    fn from_triangle(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> Self {
+        Self {
+            min: [
+                a[0].min(b[0]).min(c[0]),
+                a[1].min(b[1]).min(c[1]),
+                a[2].min(b[2]).min(c[2]),
+            ],
+            max: [
+                a[0].max(b[0]).max(c[0]),
+                a[1].max(b[1]).max(c[1]),
+                a[2].max(b[2]).max(c[2]),
+            ],
+        }
+    }
+}
+
+impl BoundingVolume for Aabb {
+    type Point = BvhPoint;
+
+    fn union(&self, other: &Self) -> Self {
+        Self {
+            min: [
+                self.min[0].min(other.min[0]),
+                self.min[1].min(other.min[1]),
+                self.min[2].min(other.min[2]),
+            ],
+            max: [
+                self.max[0].max(other.max[0]),
+                self.max[1].max(other.max[1]),
+                self.max[2].max(other.max[2]),
+            ],
+        }
+    }
+
+    fn surface_area_heuristic(&self) -> f32 {
+        let size = [
+            self.max[0] - self.min[0],
+            self.max[1] - self.min[1],
+            self.max[2] - self.min[2],
+        ];
+        (size[0] * size[1] + size[0] * size[2] + size[1] * size[2]) as f32
+    }
+
+    fn center(&self) -> Self::Point {
+        BvhPoint([
+            0.5 * (self.min[0] + self.max[0]),
+            0.5 * (self.min[1] + self.max[1]),
+            0.5 * (self.min[2] + self.max[2]),
+        ])
+    }
+
+    fn contains(&self, other: &Self) -> bool {
+        (0..3).all(|axis| self.min[axis] <= other.min[axis] && self.max[axis] >= other.max[axis])
+    }
+}
+
+impl RayCast for Aabb {
+    type Vector = BvhPoint;
+
+    fn ray_cast(&self, origin: &Self::Vector, direction: &Self::Vector) -> Option<f32> {
+        let mut t_min = 0.0_f64;
+        let mut t_max = f64::INFINITY;
+        for axis in 0..3 {
+            let dir = direction.0[axis];
+            let origin = origin.0[axis];
+            if dir.abs() < 1e-30 {
+                if origin < self.min[axis] || origin > self.max[axis] {
+                    return None;
+                }
+                continue;
+            }
+            let inv = 1.0 / dir;
+            let mut t_near = (self.min[axis] - origin) * inv;
+            let mut t_far = (self.max[axis] - origin) * inv;
+            if t_near > t_far {
+                std::mem::swap(&mut t_near, &mut t_far);
+            }
+            t_min = t_min.max(t_near);
+            t_max = t_max.min(t_far);
+            if t_min > t_max {
+                return None;
+            }
+        }
+        Some(t_min.min(f32::MAX as f64) as f32)
+    }
+}
+
+/// Static triangle BVH built with `dbvh`; used for the repeated point-in-solid
+/// and ray queries during exterior filtering and interior sampling.
+struct SurfaceIndex {
+    triangles: Vec<CachedTriangle>,
+    bvh: Bvh<Aabb, u32>,
+}
+
+impl SurfaceIndex {
+    fn new(surface: &SurfaceMesh) -> Self {
+        let mut triangles = Vec::with_capacity(surface.triangles.len());
+        let mut bvh: Bvh<Aabb, u32> = Bvh::new();
+        for (index, &[ia, ib, ic]) in surface.triangles.iter().enumerate() {
+            let a = surface.positions[ia as usize];
+            let b = surface.positions[ib as usize];
+            let c = surface.positions[ic as usize];
+            let edge1 = sub(b, a);
+            let edge2 = sub(c, a);
+            let normal = cross(edge1, edge2);
+            bvh.insert_leaf(Aabb::from_triangle(a, b, c), index as u32);
+            triangles.push(CachedTriangle {
+                a,
+                edge1,
+                edge2,
+                normal,
+            });
+        }
+        Self { triangles, bvh }
+    }
+}
+
 /// Point-in-solid test against a closed outward-oriented triangle surface.
 ///
 /// A few generic rays are cast in different directions; each ray looks at the
@@ -661,7 +825,7 @@ fn verify_surface_conformity(
 /// the surface there (ray direction dot outward normal > 0). Majority voting
 /// avoids mistakes when a single ray grazes an edge or a vertex, following the
 /// approach suggested in Müller's "Writing a Tetrahedralizer for Blender".
-fn point_inside_surface(point: [f64; 3], surface: &SurfaceMesh, diagonal: f64) -> bool {
+fn point_inside_surface(point: [f64; 3], surface: &SurfaceIndex, diagonal: f64) -> bool {
     const DIRECTIONS: [[f64; 3]; 5] = [
         [1.0, 0.137, 0.271],
         [-0.371, 1.0, 0.193],
@@ -771,41 +935,40 @@ fn add_scaled(origin: [f64; 3], direction: [f64; 3], scale: f64) -> [f64; 3] {
 fn ray_exits_surface(
     origin: [f64; 3],
     direction: [f64; 3],
-    surface: &SurfaceMesh,
+    surface: &SurfaceIndex,
     t_epsilon: f64,
 ) -> bool {
-    let mut best_t = f64::INFINITY;
-    let mut exits = false;
-    for &[ia, ib, ic] in &surface.triangles {
-        let a = surface.positions[ia as usize];
-        let b = surface.positions[ib as usize];
-        let c = surface.positions[ic as usize];
-        let edge1 = sub(b, a);
-        let edge2 = sub(c, a);
-        let pvec = cross(direction, edge2);
-        let det = dot(edge1, pvec);
-        if det.abs() <= 1e-18 {
-            continue;
-        }
-        let inv_det = 1.0 / det;
-        let tvec = sub(origin, a);
-        let u = dot(tvec, pvec) * inv_det;
-        if !(-1e-12..=1.0 + 1e-12).contains(&u) {
-            continue;
-        }
-        let qvec = cross(tvec, edge1);
-        let v = dot(direction, qvec) * inv_det;
-        if v < -1e-12 || u + v > 1.0 + 1e-12 {
-            continue;
-        }
-        let t = dot(edge2, qvec) * inv_det;
-        if t <= t_epsilon || t >= best_t {
-            continue;
-        }
-        best_t = t;
-        exits = dot(direction, cross(edge1, edge2)) > 0.0;
-    }
-    best_t.is_finite() && exits
+    let origin = BvhPoint(origin);
+    let direction = BvhPoint(direction);
+    let triangles = &surface.triangles;
+    let hit = surface
+        .bvh
+        .ray_cast(&origin, &direction, |ray_origin, ray_dir, index| {
+            let tri = triangles[*index as usize];
+            let ray_dir = ray_dir.0;
+            let pvec = cross(ray_dir, tri.edge2);
+            let det = dot(tri.edge1, pvec);
+            if det.abs() <= 1e-18 {
+                return None;
+            }
+            let inv_det = 1.0 / det;
+            let tvec = sub(ray_origin.0, tri.a);
+            let u = dot(tvec, pvec) * inv_det;
+            if !(-1e-12..=1.0 + 1e-12).contains(&u) {
+                return None;
+            }
+            let qvec = cross(tvec, tri.edge1);
+            let v = dot(ray_dir, qvec) * inv_det;
+            if v < -1e-12 || u + v > 1.0 + 1e-12 {
+                return None;
+            }
+            let t = dot(tri.edge2, qvec) * inv_det;
+            if t <= t_epsilon {
+                return None;
+            }
+            Some((t as f32, dot(ray_dir, tri.normal) > 0.0))
+        });
+    hit.is_some_and(|(_, exits)| exits)
 }
 
 /// Deterministic perturbation in normalized coordinates. This removes exact
