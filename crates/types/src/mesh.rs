@@ -36,16 +36,18 @@ pub enum ElementKind {
     Tri3,
     Tri6,
     Quad4,
+    Quad8,
     Tet4,
     Tet10,
     Hex8,
+    Hex20,
 }
 
 impl ElementKind {
     pub const fn dimension(self) -> usize {
         match self {
-            Self::Tri3 | Self::Tri6 | Self::Quad4 => 2,
-            Self::Tet4 | Self::Tet10 | Self::Hex8 => 3,
+            Self::Tri3 | Self::Tri6 | Self::Quad4 | Self::Quad8 => 2,
+            Self::Tet4 | Self::Tet10 | Self::Hex8 | Self::Hex20 => 3,
         }
     }
 }
@@ -98,6 +100,10 @@ pub const HEX_FACES: [[usize; 4]; 6] = [
 /// `[-1, 1] x [-1, 1]` with local nodes `(-1,-1)`, `(1,-1)`, `(1,1)`,
 /// `(-1,1)`.
 ///
+/// Node ordering for [`Element::Quad8`]: the first four nodes are the Quad4
+/// vertices and the last four nodes are the edge midpoints in [`QUAD_EDGES`]
+/// order `(0-1, 1-2, 2-3, 3-0)`.
+///
 /// Node ordering for [`Element::Tet4`]: four vertices `(0, 1, 2, 3)`. A
 /// positive signed volume is `dot(p1 - p0, cross(p2 - p0, p3 - p0)) > 0`.
 ///
@@ -110,6 +116,10 @@ pub const HEX_FACES: [[usize; 4]; 6] = [
 /// The reference element is `[-1, 1]^3` with local nodes `(±1, ±1, ±1)` in
 /// that same order; the standard mapping has a positive Jacobian determinant.
 ///
+/// Node ordering for [`Element::Hex20`]: the first eight nodes are the Hex8
+/// vertices and the last twelve nodes are the edge midpoints in [`HEX_EDGES`]
+/// order.
+///
 /// Elements are stored in a single ordered list so that [`ElemId`], section
 /// assignments, results and rendering all share one index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,9 +128,11 @@ pub enum Element {
     Tri3([NodeId; 3]),
     Tri6([NodeId; 6]),
     Quad4([NodeId; 4]),
+    Quad8([NodeId; 8]),
     Tet4([NodeId; 4]),
     Tet10([NodeId; 10]),
     Hex8([NodeId; 8]),
+    Hex20([NodeId; 20]),
 }
 
 impl Element {
@@ -129,9 +141,11 @@ impl Element {
             Self::Tri3(_) => ElementKind::Tri3,
             Self::Tri6(_) => ElementKind::Tri6,
             Self::Quad4(_) => ElementKind::Quad4,
+            Self::Quad8(_) => ElementKind::Quad8,
             Self::Tet4(_) => ElementKind::Tet4,
             Self::Tet10(_) => ElementKind::Tet10,
             Self::Hex8(_) => ElementKind::Hex8,
+            Self::Hex20(_) => ElementKind::Hex20,
         }
     }
 
@@ -144,9 +158,11 @@ impl Element {
             Self::Tri3(_) => 3,
             Self::Tri6(_) => 6,
             Self::Quad4(_) => 4,
+            Self::Quad8(_) => 8,
             Self::Tet4(_) => 4,
             Self::Tet10(_) => 10,
             Self::Hex8(_) => 8,
+            Self::Hex20(_) => 20,
         }
     }
 
@@ -155,9 +171,11 @@ impl Element {
             Self::Tri3(nodes) => nodes,
             Self::Tri6(nodes) => nodes,
             Self::Quad4(nodes) => nodes,
+            Self::Quad8(nodes) => nodes,
             Self::Tet4(nodes) => nodes,
             Self::Tet10(nodes) => nodes,
             Self::Hex8(nodes) => nodes,
+            Self::Hex20(nodes) => nodes,
         }
     }
 
@@ -179,6 +197,16 @@ impl Element {
                 .iter()
                 .map(|edge| ([nodes[edge[0]], nodes[edge[1]]], None))
                 .collect(),
+            Self::Quad8(nodes) => QUAD_EDGES
+                .iter()
+                .enumerate()
+                .map(|(edge_index, edge)| {
+                    (
+                        [nodes[edge[0]], nodes[edge[1]]],
+                        Some(nodes[4 + edge_index]),
+                    )
+                })
+                .collect(),
             Self::Tet4(nodes) => TET_EDGES
                 .iter()
                 .map(|edge| ([nodes[edge[0]], nodes[edge[1]]], None))
@@ -196,6 +224,16 @@ impl Element {
             Self::Hex8(nodes) => HEX_EDGES
                 .iter()
                 .map(|edge| ([nodes[edge[0]], nodes[edge[1]]], None))
+                .collect(),
+            Self::Hex20(nodes) => HEX_EDGES
+                .iter()
+                .enumerate()
+                .map(|(edge_index, edge)| {
+                    (
+                        [nodes[edge[0]], nodes[edge[1]]],
+                        Some(nodes[8 + edge_index]),
+                    )
+                })
                 .collect(),
         }
     }
@@ -377,6 +415,13 @@ impl Mesh {
                         return Err(MeshError::DegenerateElement { element: index });
                     }
                 }
+                Element::Quad8(quad) => {
+                    let coords = self.node_coords(quad);
+                    let coords2 = coords.map(|p| [p[0], p[1]]);
+                    if !valid_quad8_mapping(&coords2, area_tolerance) {
+                        return Err(MeshError::DegenerateElement { element: index });
+                    }
+                }
                 Element::Tet4(tet) => {
                     let [a, b, c, d] = self.node_coords(tet);
                     if signed_volume6(a, b, c, d).abs() <= volume_tolerance {
@@ -392,6 +437,12 @@ impl Mesh {
                 Element::Hex8(hex) => {
                     let coords = self.node_coords(hex);
                     if !valid_hex8_mapping(&coords, volume_tolerance) {
+                        return Err(MeshError::DegenerateElement { element: index });
+                    }
+                }
+                Element::Hex20(hex) => {
+                    let coords = self.node_coords(hex);
+                    if !valid_hex20_mapping(&coords, volume_tolerance) {
                         return Err(MeshError::DegenerateElement { element: index });
                     }
                 }
@@ -504,6 +555,113 @@ impl Mesh {
         mesh.validate()?;
         Ok(mesh)
     }
+
+    /// Promote a purely linear quadrilateral mesh to straight-sided quadratic
+    /// quadrilaterals by inserting one shared midpoint node per unique edge.
+    pub fn promote_to_quad8(&self) -> Result<Mesh, MeshError> {
+        self.validate()?;
+
+        let mut nodes = self.nodes.clone();
+        let mut midpoint_by_edge: BTreeMap<(u32, u32), NodeId> = BTreeMap::new();
+        let mut elements = Vec::with_capacity(self.elements.len());
+
+        for (index, element) in self.elements.iter().enumerate() {
+            let Element::Quad4(quad) = element else {
+                return Err(MeshError::ExpectedLinearQuadrilateral { element: index });
+            };
+
+            let mut midside = [NodeId(0); 4];
+            for (edge_index, [a_index, b_index]) in QUAD_EDGES.iter().enumerate() {
+                let a = quad[*a_index];
+                let b = quad[*b_index];
+                let key = (a.0.min(b.0), a.0.max(b.0));
+                midside[edge_index] = *midpoint_by_edge.entry(key).or_insert_with(|| {
+                    let pa = self.nodes[a.index()].position;
+                    let pb = self.nodes[b.index()].position;
+                    let id = NodeId(nodes.len() as u32);
+                    nodes.push(Node {
+                        position: [
+                            0.5 * (pa[0] + pb[0]),
+                            0.5 * (pa[1] + pb[1]),
+                            0.5 * (pa[2] + pb[2]),
+                        ],
+                    });
+                    id
+                });
+            }
+
+            elements.push(Element::Quad8([
+                quad[0], quad[1], quad[2], quad[3], midside[0], midside[1], midside[2], midside[3],
+            ]));
+        }
+
+        let mesh = Mesh { nodes, elements };
+        mesh.validate()?;
+        Ok(mesh)
+    }
+
+    /// Promote a purely linear hexahedral mesh to straight-sided quadratic
+    /// hexahedra by inserting one shared midpoint node per unique edge.
+    pub fn promote_to_hex20(&self) -> Result<Mesh, MeshError> {
+        self.validate()?;
+
+        let mut nodes = self.nodes.clone();
+        let mut midpoint_by_edge: BTreeMap<(u32, u32), NodeId> = BTreeMap::new();
+        let mut elements = Vec::with_capacity(self.elements.len());
+
+        for (index, element) in self.elements.iter().enumerate() {
+            let Element::Hex8(hex) = element else {
+                return Err(MeshError::ExpectedLinearHexahedron { element: index });
+            };
+
+            let mut midside = [NodeId(0); 12];
+            for (edge_index, [a_index, b_index]) in HEX_EDGES.iter().enumerate() {
+                let a = hex[*a_index];
+                let b = hex[*b_index];
+                let key = (a.0.min(b.0), a.0.max(b.0));
+                midside[edge_index] = *midpoint_by_edge.entry(key).or_insert_with(|| {
+                    let pa = self.nodes[a.index()].position;
+                    let pb = self.nodes[b.index()].position;
+                    let id = NodeId(nodes.len() as u32);
+                    nodes.push(Node {
+                        position: [
+                            0.5 * (pa[0] + pb[0]),
+                            0.5 * (pa[1] + pb[1]),
+                            0.5 * (pa[2] + pb[2]),
+                        ],
+                    });
+                    id
+                });
+            }
+
+            elements.push(Element::Hex20([
+                hex[0],
+                hex[1],
+                hex[2],
+                hex[3],
+                hex[4],
+                hex[5],
+                hex[6],
+                hex[7],
+                midside[0],
+                midside[1],
+                midside[2],
+                midside[3],
+                midside[4],
+                midside[5],
+                midside[6],
+                midside[7],
+                midside[8],
+                midside[9],
+                midside[10],
+                midside[11],
+            ]));
+        }
+
+        let mesh = Mesh { nodes, elements };
+        mesh.validate()?;
+        Ok(mesh)
+    }
 }
 
 /// Check that the isoparametric Tri6 mapping has a valid Jacobian at the
@@ -596,6 +754,79 @@ fn valid_quad4_mapping(coords: &[[f64; 2]; 4], tolerance: f64) -> bool {
     true
 }
 
+/// Derivatives of the eight Quad8 serendipity shape functions with respect to
+/// the reference square coordinates `(xi, eta)`. Local nodes are the four
+/// Quad4 corners followed by the edge midpoints `(0-1, 1-2, 2-3, 3-0)`.
+pub fn quad8_shape_derivatives(xi: f64, eta: f64) -> ([f64; 8], [f64; 8]) {
+    let du = [
+        0.25 * (1.0 - eta) * (2.0 * xi + eta),
+        0.25 * (1.0 - eta) * (2.0 * xi - eta),
+        0.25 * (1.0 + eta) * (2.0 * xi + eta),
+        0.25 * (1.0 + eta) * (2.0 * xi - eta),
+        -xi * (1.0 - eta),
+        0.5 * (1.0 - eta * eta),
+        -xi * (1.0 + eta),
+        -0.5 * (1.0 - eta * eta),
+    ];
+    let dv = [
+        0.25 * (1.0 - xi) * (xi + 2.0 * eta),
+        0.25 * (1.0 + xi) * (-xi + 2.0 * eta),
+        0.25 * (1.0 + xi) * (xi + 2.0 * eta),
+        0.25 * (1.0 - xi) * (-xi + 2.0 * eta),
+        -0.5 * (1.0 - xi * xi),
+        -(1.0 + xi) * eta,
+        0.5 * (1.0 - xi * xi),
+        -(1.0 - xi) * eta,
+    ];
+    (du, dv)
+}
+
+/// Check that the isoparametric Quad8 mapping has a valid, consistently
+/// oriented Jacobian at the reference nodes, center and Gauss points.
+fn valid_quad8_mapping(coords: &[[f64; 2]; 8], tolerance: f64) -> bool {
+    const A: f64 = 0.577_350_269_189_625_7;
+    let mut sign = 0.0_f64;
+    let mut check = |xi: f64, eta: f64| -> bool {
+        let (du, dv) = quad8_shape_derivatives(xi, eta);
+        let mut xu = 0.0;
+        let mut xv = 0.0;
+        let mut yu = 0.0;
+        let mut yv = 0.0;
+        for i in 0..8 {
+            xu += du[i] * coords[i][0];
+            xv += dv[i] * coords[i][0];
+            yu += du[i] * coords[i][1];
+            yv += dv[i] * coords[i][1];
+        }
+        let det = xu * yv - xv * yu;
+        if !det.is_finite() || det.abs() <= tolerance {
+            return false;
+        }
+        if sign == 0.0 {
+            sign = det.signum();
+        } else if det.signum() != sign {
+            return false;
+        }
+        true
+    };
+
+    for eta in [-1.0, 0.0, 1.0] {
+        for xi in [-1.0, 0.0, 1.0] {
+            if !check(xi, eta) {
+                return false;
+            }
+        }
+    }
+    for eta in [-A, A] {
+        for xi in [-A, A] {
+            if !check(xi, eta) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// Derivatives of the eight Hex8 shape functions with respect to the reference
 /// cube coordinates `(xi, eta, zeta)`, returned per local node in order
 /// `[dN/dxi, dN/deta, dN/dzeta]`. Local nodes are `(±1, ±1, ±1)` with the
@@ -654,6 +885,167 @@ fn valid_hex8_mapping(coords: &[[f64; 3]; 8], tolerance: f64) -> bool {
                 if sign == 0.0 {
                     sign = det.signum();
                 } else if det.signum() != sign {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Derivatives of the twenty Hex20 serendipity shape functions with respect to
+/// the reference cube coordinates `(xi, eta, zeta)`, returned per local node in
+/// order `[dN/dxi, dN/deta, dN/dzeta]`. The first eight nodes are the Hex8
+/// corners and nodes 8..19 are the edge midpoints in [`HEX_EDGES`] order.
+pub fn hex20_shape_derivatives([xi, eta, zeta]: [f64; 3]) -> [[f64; 3]; 20] {
+    const CORNER_SIGNS: [[f64; 3]; 8] = [
+        [-1.0, -1.0, -1.0],
+        [1.0, -1.0, -1.0],
+        [1.0, 1.0, -1.0],
+        [-1.0, 1.0, -1.0],
+        [-1.0, -1.0, 1.0],
+        [1.0, -1.0, 1.0],
+        [1.0, 1.0, 1.0],
+        [-1.0, 1.0, 1.0],
+    ];
+
+    let mut derivatives = [[0.0_f64; 3]; 20];
+    for (i, [sx, sy, sz]) in CORNER_SIGNS.iter().enumerate() {
+        let x_term = 1.0 + xi * sx;
+        let y_term = 1.0 + eta * sy;
+        let z_term = 1.0 + zeta * sz;
+        derivatives[i] = [
+            0.125 * sx * y_term * z_term * (2.0 * xi * sx + eta * sy + zeta * sz - 1.0),
+            0.125 * sy * x_term * z_term * (xi * sx + 2.0 * eta * sy + zeta * sz - 1.0),
+            0.125 * sz * x_term * y_term * (xi * sx + eta * sy + 2.0 * zeta * sz - 1.0),
+        ];
+    }
+
+    // Edge midpoints in HEX_EDGES order. Each edge varies one coordinate and
+    // fixes the other two at ±1.
+    let edge_derivatives = [
+        // 0-1: along xi, eta=-1, zeta=-1
+        [
+            -0.5 * xi * (1.0 - eta) * (1.0 - zeta),
+            -0.25 * (1.0 - xi * xi) * (1.0 - zeta),
+            -0.25 * (1.0 - xi * xi) * (1.0 - eta),
+        ],
+        // 1-2: along eta, xi=1, zeta=-1
+        [
+            0.25 * (1.0 - eta * eta) * (1.0 - zeta),
+            -0.5 * eta * (1.0 + xi) * (1.0 - zeta),
+            -0.25 * (1.0 + xi) * (1.0 - eta * eta),
+        ],
+        // 2-3: along xi, eta=1, zeta=-1
+        [
+            -0.5 * xi * (1.0 + eta) * (1.0 - zeta),
+            0.25 * (1.0 - xi * xi) * (1.0 - zeta),
+            -0.25 * (1.0 - xi * xi) * (1.0 + eta),
+        ],
+        // 3-0: along eta, xi=-1, zeta=-1
+        [
+            -0.25 * (1.0 - eta * eta) * (1.0 - zeta),
+            -0.5 * eta * (1.0 - xi) * (1.0 - zeta),
+            -0.25 * (1.0 - xi) * (1.0 - eta * eta),
+        ],
+        // 4-5: along xi, eta=-1, zeta=1
+        [
+            -0.5 * xi * (1.0 - eta) * (1.0 + zeta),
+            -0.25 * (1.0 - xi * xi) * (1.0 + zeta),
+            0.25 * (1.0 - xi * xi) * (1.0 - eta),
+        ],
+        // 5-6: along eta, xi=1, zeta=1
+        [
+            0.25 * (1.0 - eta * eta) * (1.0 + zeta),
+            -0.5 * eta * (1.0 + xi) * (1.0 + zeta),
+            0.25 * (1.0 + xi) * (1.0 - eta * eta),
+        ],
+        // 6-7: along xi, eta=1, zeta=1
+        [
+            -0.5 * xi * (1.0 + eta) * (1.0 + zeta),
+            0.25 * (1.0 - xi * xi) * (1.0 + zeta),
+            0.25 * (1.0 - xi * xi) * (1.0 + eta),
+        ],
+        // 7-4: along eta, xi=-1, zeta=1
+        [
+            -0.25 * (1.0 - eta * eta) * (1.0 + zeta),
+            -0.5 * eta * (1.0 - xi) * (1.0 + zeta),
+            0.25 * (1.0 - xi) * (1.0 - eta * eta),
+        ],
+        // 0-4: along zeta, xi=-1, eta=-1
+        [
+            -0.25 * (1.0 - eta) * (1.0 - zeta * zeta),
+            -0.25 * (1.0 - xi) * (1.0 - zeta * zeta),
+            -0.5 * zeta * (1.0 - xi) * (1.0 - eta),
+        ],
+        // 1-5: along zeta, xi=1, eta=-1
+        [
+            0.25 * (1.0 - eta) * (1.0 - zeta * zeta),
+            -0.25 * (1.0 + xi) * (1.0 - zeta * zeta),
+            -0.5 * zeta * (1.0 + xi) * (1.0 - eta),
+        ],
+        // 2-6: along zeta, xi=1, eta=1
+        [
+            0.25 * (1.0 + eta) * (1.0 - zeta * zeta),
+            0.25 * (1.0 + xi) * (1.0 - zeta * zeta),
+            -0.5 * zeta * (1.0 + xi) * (1.0 + eta),
+        ],
+        // 3-7: along zeta, xi=-1, eta=1
+        [
+            -0.25 * (1.0 + eta) * (1.0 - zeta * zeta),
+            0.25 * (1.0 - xi) * (1.0 - zeta * zeta),
+            -0.5 * zeta * (1.0 - xi) * (1.0 + eta),
+        ],
+    ];
+    for (i, derivative) in edge_derivatives.into_iter().enumerate() {
+        derivatives[8 + i] = derivative;
+    }
+    derivatives
+}
+
+/// Check that the isoparametric Hex20 mapping has a valid, consistently
+/// oriented Jacobian at the reference nodes, center and Gauss points.
+fn valid_hex20_mapping(coords: &[[f64; 3]; 20], tolerance: f64) -> bool {
+    const A: f64 = 0.577_350_269_189_625_7;
+    let mut sign = 0.0_f64;
+    let mut check = |xi: f64, eta: f64, zeta: f64| -> bool {
+        let derivatives = hex20_shape_derivatives([xi, eta, zeta]);
+        let mut jacobian = [[0.0_f64; 3]; 3];
+        for i in 0..20 {
+            for row in 0..3 {
+                for column in 0..3 {
+                    jacobian[row][column] += coords[i][row] * derivatives[i][column];
+                }
+            }
+        }
+        let det = jacobian[0][0]
+            * (jacobian[1][1] * jacobian[2][2] - jacobian[1][2] * jacobian[2][1])
+            - jacobian[0][1] * (jacobian[1][0] * jacobian[2][2] - jacobian[1][2] * jacobian[2][0])
+            + jacobian[0][2] * (jacobian[1][0] * jacobian[2][1] - jacobian[1][1] * jacobian[2][0]);
+        if !det.is_finite() || det.abs() <= tolerance {
+            return false;
+        }
+        if sign == 0.0 {
+            sign = det.signum();
+        } else if det.signum() != sign {
+            return false;
+        }
+        true
+    };
+
+    for zeta in [-1.0, 0.0, 1.0] {
+        for eta in [-1.0, 0.0, 1.0] {
+            for xi in [-1.0, 0.0, 1.0] {
+                if !check(xi, eta, zeta) {
+                    return false;
+                }
+            }
+        }
+    }
+    for zeta in [-A, A] {
+        for eta in [-A, A] {
+            for xi in [-A, A] {
+                if !check(xi, eta, zeta) {
                     return false;
                 }
             }
@@ -771,7 +1163,9 @@ pub enum MeshError {
     MixedDimensions { element: usize },
     NonConformingEdge { element: usize },
     ExpectedLinearTriangle { element: usize },
+    ExpectedLinearQuadrilateral { element: usize },
     ExpectedLinearTetrahedron { element: usize },
+    ExpectedLinearHexahedron { element: usize },
 }
 
 impl fmt::Display for MeshError {
@@ -803,10 +1197,22 @@ impl fmt::Display for MeshError {
                     "element {element} is not a linear triangle; only Tri3 meshes can be promoted"
                 )
             }
+            Self::ExpectedLinearQuadrilateral { element } => {
+                write!(
+                    f,
+                    "element {element} is not a linear quadrilateral; only Quad4 meshes can be promoted"
+                )
+            }
             Self::ExpectedLinearTetrahedron { element } => {
                 write!(
                     f,
                     "element {element} is not a linear tetrahedron; only Tet4 meshes can be promoted"
+                )
+            }
+            Self::ExpectedLinearHexahedron { element } => {
+                write!(
+                    f,
+                    "element {element} is not a linear hexahedron; only Hex8 meshes can be promoted"
                 )
             }
         }

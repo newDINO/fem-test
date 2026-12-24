@@ -22,8 +22,9 @@ pub use material::{
 };
 pub use mesh::{
     Bounds3, ElemId, Element, ElementKind, HEX_EDGES, HEX_FACES, Mesh, MeshError, Node, NodeId,
-    QUAD_EDGES, Stress, TET_EDGES, TET_FACES, hex8_shape_derivatives, quad4_shape_derivatives,
-    signed_area2, signed_volume6, tet10_shape_derivatives, tri6_shape_derivatives,
+    QUAD_EDGES, Stress, TET_EDGES, TET_FACES, hex8_shape_derivatives, hex20_shape_derivatives,
+    quad4_shape_derivatives, quad8_shape_derivatives, signed_area2, signed_volume6,
+    tet10_shape_derivatives, tri6_shape_derivatives,
 };
 pub use result::{ElementStress, SolveResult, StressSample, StressValue, von_mises_stress};
 pub use solve::solve;

@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bytemuck::{Pod, Zeroable};
 use fem_solver::{
-    BoundaryConditions, DofMap, Element, HEX_FACES, Mesh, NodeId, SolveResult, TET_EDGES,
-    TET_FACES, hex8_shape_derivatives, signed_volume6,
+    BoundaryConditions, DofMap, Element, HEX_EDGES, HEX_FACES, Mesh, NodeId, SolveResult,
+    TET_EDGES, TET_FACES, hex8_shape_derivatives, hex20_shape_derivatives, signed_volume6,
 };
 
 use crate::camera::ViewBasis;
@@ -129,12 +129,14 @@ fn shaded(color: [f32; 4], p0: [f64; 3], p1: [f64; 3], p2: [f64; 3], eye: [f64; 
 
 #[derive(Clone, Copy)]
 struct SurfaceFace {
-    /// Corners in slots 0..3 (triangles use 0..2); for quadratic triangle
-    /// faces slots 3..6 are the midside nodes on edges `(0-1, 1-2, 2-0)`.
-    nodes: [NodeId; 6],
+    /// Corners in slots 0..3 (triangles use 0..2). For quadratic triangle
+    /// faces slots 3..6 are the midside nodes on edges `(0-1, 1-2, 2-0)`; for
+    /// quadratic quadrilateral faces slots 4..8 are the midside nodes on edges
+    /// `(0-1, 1-2, 2-3, 3-0)`.
+    nodes: [NodeId; 8],
     /// Corresponding element-local node indices, used to look up nodal stress
     /// samples for quadratic and hexahedral faces.
-    local_nodes: [usize; 6],
+    local_nodes: [usize; 8],
     /// Number of corner vertices: 3 for triangles, 4 for quadrilateral faces.
     vertex_count: usize,
     quadratic: bool,
@@ -142,6 +144,18 @@ struct SurfaceFace {
     sample_count: usize,
     element_index: usize,
 }
+
+const TRI_LINEAR_SUBDIVISIONS: [[usize; 3]; 1] = [[0, 1, 2]];
+const QUAD_LINEAR_SUBDIVISIONS: [[usize; 3]; 2] = [[0, 1, 2], [0, 2, 3]];
+const TRI_QUADRATIC_SUBDIVISIONS: [[usize; 3]; 4] = [[0, 3, 5], [3, 1, 4], [5, 4, 2], [3, 4, 5]];
+const QUAD_QUADRATIC_SUBDIVISIONS: [[usize; 3]; 6] = [
+    [0, 4, 7],
+    [4, 1, 5],
+    [5, 2, 6],
+    [6, 3, 7],
+    [4, 5, 6],
+    [4, 6, 7],
+];
 
 fn hex8_positive_orientation(coords: &[[f64; 3]; 8]) -> bool {
     let derivatives = hex8_shape_derivatives([0.0; 3]);
@@ -159,11 +173,34 @@ fn hex8_positive_orientation(coords: &[[f64; 3]; 8]) -> bool {
     det >= 0.0
 }
 
+fn hex20_positive_orientation(coords: &[[f64; 3]; 20]) -> bool {
+    let derivatives = hex20_shape_derivatives([0.0; 3]);
+    let mut jacobian = [[0.0_f64; 3]; 3];
+    for i in 0..20 {
+        for row in 0..3 {
+            for column in 0..3 {
+                jacobian[row][column] += coords[i][row] * derivatives[i][column];
+            }
+        }
+    }
+    let det = jacobian[0][0] * (jacobian[1][1] * jacobian[2][2] - jacobian[1][2] * jacobian[2][1])
+        - jacobian[0][1] * (jacobian[1][0] * jacobian[2][2] - jacobian[1][2] * jacobian[2][0])
+        + jacobian[0][2] * (jacobian[1][0] * jacobian[2][1] - jacobian[1][1] * jacobian[2][0]);
+    det >= 0.0
+}
+
 fn edge_midside_local_index(a: usize, b: usize) -> Option<usize> {
     TET_EDGES
         .iter()
         .position(|edge| (edge[0] == a && edge[1] == b) || (edge[0] == b && edge[1] == a))
         .map(|edge_index| 4 + edge_index)
+}
+
+fn hex_edge_midside_local_index(a: usize, b: usize) -> Option<usize> {
+    HEX_EDGES
+        .iter()
+        .position(|edge| (edge[0] == a && edge[1] == b) || (edge[0] == b && edge[1] == a))
+        .map(|edge_index| 8 + edge_index)
 }
 
 /// Boundary faces of a solid mesh (Tet4/Tet10 triangles and Hex8
@@ -188,8 +225,9 @@ fn boundary_surface_faces(mesh: &Mesh) -> Vec<SurfaceFace> {
                     let face = SurfaceFace {
                         nodes: [
                             corners[0], corners[1], corners[2], corners[0], corners[0], corners[0],
+                            corners[0], corners[0],
                         ],
-                        local_nodes: [a, b, c, a, a, a],
+                        local_nodes: [a, b, c, a, a, a, a, a],
                         vertex_count: 3,
                         quadratic: false,
                         sample_count: 1,
@@ -218,8 +256,9 @@ fn boundary_surface_faces(mesh: &Mesh) -> Vec<SurfaceFace> {
                     let mut face = SurfaceFace {
                         nodes: [
                             corners[0], corners[1], corners[2], corners[0], corners[0], corners[0],
+                            corners[0], corners[0],
                         ],
-                        local_nodes: [a, b, c, a, a, a],
+                        local_nodes: [a, b, c, a, a, a, a, a],
                         vertex_count: 3,
                         quadratic: true,
                         sample_count: 10,
@@ -253,6 +292,7 @@ fn boundary_surface_faces(mesh: &Mesh) -> Vec<SurfaceFace> {
                     let face = SurfaceFace {
                         nodes: [
                             corners[0], corners[1], corners[2], corners[3], corners[0], corners[0],
+                            corners[0], corners[0],
                         ],
                         local_nodes: [
                             corner_indices[0],
@@ -261,12 +301,64 @@ fn boundary_surface_faces(mesh: &Mesh) -> Vec<SurfaceFace> {
                             corner_indices[3],
                             corner_indices[0],
                             corner_indices[0],
+                            corner_indices[0],
+                            corner_indices[0],
                         ],
                         vertex_count: 4,
                         quadratic: false,
                         sample_count: 8,
                         element_index,
                     };
+                    let mut key = corners.iter().map(|node| node.0).collect::<Vec<_>>();
+                    key.sort_unstable();
+                    if let Some(entry) = faces.get_mut(&key) {
+                        entry.0 += 1;
+                    } else {
+                        faces.insert(key, (1, face));
+                    }
+                }
+            }
+            Element::Hex20(hex) => {
+                let coords = hex.map(|id| mesh.node_position(id));
+                let positive = hex20_positive_orientation(&coords);
+                for template in HEX_FACES {
+                    let mut corner_indices = template;
+                    if !positive {
+                        corner_indices.swap(1, 3);
+                    }
+                    let corners = corner_indices.map(|local| hex[local]);
+                    let mut face = SurfaceFace {
+                        nodes: [
+                            corners[0], corners[1], corners[2], corners[3], corners[0], corners[0],
+                            corners[0], corners[0],
+                        ],
+                        local_nodes: [
+                            corner_indices[0],
+                            corner_indices[1],
+                            corner_indices[2],
+                            corner_indices[3],
+                            corner_indices[0],
+                            corner_indices[0],
+                            corner_indices[0],
+                            corner_indices[0],
+                        ],
+                        vertex_count: 4,
+                        quadratic: true,
+                        sample_count: 20,
+                        element_index,
+                    };
+                    for (slot, (first, second)) in [
+                        (4, (corner_indices[0], corner_indices[1])),
+                        (5, (corner_indices[1], corner_indices[2])),
+                        (6, (corner_indices[2], corner_indices[3])),
+                        (7, (corner_indices[3], corner_indices[0])),
+                    ] {
+                        let Some(local) = hex_edge_midside_local_index(first, second) else {
+                            continue;
+                        };
+                        face.nodes[slot] = hex[local];
+                        face.local_nodes[slot] = local;
+                    }
                     let mut key = corners.iter().map(|node| node.0).collect::<Vec<_>>();
                     key.sort_unstable();
                     if let Some(entry) = faces.get_mut(&key) {
@@ -411,8 +503,7 @@ pub fn build_render_data(
                         _ => default_color,
                     }
                 };
-                const SUBDIVISIONS: [[usize; 3]; 4] = [[0, 3, 5], [3, 1, 4], [5, 4, 2], [3, 4, 5]];
-                for sub in SUBDIVISIONS {
+                for sub in TRI_QUADRATIC_SUBDIVISIONS {
                     let p = [
                         position(nodes[sub[0]]),
                         position(nodes[sub[1]]),
@@ -440,13 +531,8 @@ pub fn build_render_data(
                         _ => default_color,
                     }
                 };
-                let p = [
-                    position(nodes[0]),
-                    position(nodes[1]),
-                    position(nodes[2]),
-                    position(nodes[3]),
-                ];
-                for sub in [[0, 1, 2], [0, 2, 3]] {
+                let p = nodes.map(|node| position(node));
+                for sub in QUAD_LINEAR_SUBDIVISIONS {
                     push_triangle(
                         &mut triangles,
                         p[sub[0]],
@@ -459,7 +545,31 @@ pub fn build_render_data(
                     );
                 }
             }
-            Element::Tet4(_) | Element::Tet10(_) | Element::Hex8(_) => {}
+            Element::Quad8(nodes) => {
+                let sample_color = |local_index: usize| -> [f32; 4] {
+                    match samples {
+                        Some(samples) if samples.len() == 8 => {
+                            color_for_vm(samples[local_index].von_mises)
+                        }
+                        Some(samples) if !samples.is_empty() => color_for_vm(samples[0].von_mises),
+                        _ => default_color,
+                    }
+                };
+                let p = nodes.map(|node| position(node));
+                for sub in QUAD_QUADRATIC_SUBDIVISIONS {
+                    push_triangle(
+                        &mut triangles,
+                        p[sub[0]],
+                        p[sub[1]],
+                        p[sub[2]],
+                        sample_color(sub[0]),
+                        sample_color(sub[1]),
+                        sample_color(sub[2]),
+                        view,
+                    );
+                }
+            }
+            Element::Tet4(_) | Element::Tet10(_) | Element::Hex8(_) | Element::Hex20(_) => {}
         }
     }
 
@@ -468,127 +578,71 @@ pub fn build_render_data(
         let samples = result
             .and_then(|result| result.stresses.get(face.element_index))
             .map(|stress| stress.samples.as_slice());
-        if face.quadratic {
-            let sample_color = |local_index: usize| -> [f32; 4] {
-                match samples {
-                    Some(samples) if samples.len() == 10 => {
-                        color_for_vm(samples[local_index].von_mises)
-                    }
-                    Some(samples) if !samples.is_empty() => color_for_vm(samples[0].von_mises),
-                    _ => default_color,
+        let sample_color = |local_index: usize| -> [f32; 4] {
+            match samples {
+                Some(samples) if face.sample_count > 1 && samples.len() == face.sample_count => {
+                    color_for_vm(samples[local_index].von_mises)
                 }
-            };
-            const SUBDIVISIONS: [[usize; 3]; 4] = [[0, 3, 5], [3, 1, 4], [5, 4, 2], [3, 4, 5]];
-            for sub in SUBDIVISIONS {
-                let p = [
-                    position(face.nodes[sub[0]]),
-                    position(face.nodes[sub[1]]),
-                    position(face.nodes[sub[2]]),
-                ];
-                let colors = [
-                    shaded(
-                        sample_color(face.local_nodes[sub[0]]),
-                        p[0],
-                        p[1],
-                        p[2],
-                        view.eye,
-                    ),
-                    shaded(
-                        sample_color(face.local_nodes[sub[1]]),
-                        p[0],
-                        p[1],
-                        p[2],
-                        view.eye,
-                    ),
-                    shaded(
-                        sample_color(face.local_nodes[sub[2]]),
-                        p[0],
-                        p[1],
-                        p[2],
-                        view.eye,
-                    ),
-                ];
-                push_triangle(
-                    &mut triangles,
+                Some(samples) if !samples.is_empty() => color_for_vm(samples[0].von_mises),
+                _ => default_color,
+            }
+        };
+        let subdivisions: &[[usize; 3]] = if face.quadratic {
+            if face.vertex_count == 3 {
+                &TRI_QUADRATIC_SUBDIVISIONS
+            } else {
+                &QUAD_QUADRATIC_SUBDIVISIONS
+            }
+        } else if face.vertex_count == 4 {
+            &QUAD_LINEAR_SUBDIVISIONS
+        } else {
+            &TRI_LINEAR_SUBDIVISIONS
+        };
+        for sub in subdivisions {
+            let p = [
+                position(face.nodes[sub[0]]),
+                position(face.nodes[sub[1]]),
+                position(face.nodes[sub[2]]),
+            ];
+            let colors = [
+                shaded(
+                    sample_color(face.local_nodes[sub[0]]),
                     p[0],
                     p[1],
                     p[2],
-                    colors[0],
-                    colors[1],
-                    colors[2],
-                    view,
-                );
-            }
-        } else if face.vertex_count == 4 {
-            let sample_color = |local_index: usize| -> [f32; 4] {
-                match samples {
-                    Some(samples)
-                        if face.sample_count > 1 && samples.len() == face.sample_count =>
-                    {
-                        color_for_vm(samples[local_index].von_mises)
-                    }
-                    Some(samples) if !samples.is_empty() => color_for_vm(samples[0].von_mises),
-                    _ => default_color,
-                }
-            };
-            let p = [
-                position(face.nodes[0]),
-                position(face.nodes[1]),
-                position(face.nodes[2]),
-                position(face.nodes[3]),
+                    view.eye,
+                ),
+                shaded(
+                    sample_color(face.local_nodes[sub[1]]),
+                    p[0],
+                    p[1],
+                    p[2],
+                    view.eye,
+                ),
+                shaded(
+                    sample_color(face.local_nodes[sub[2]]),
+                    p[0],
+                    p[1],
+                    p[2],
+                    view.eye,
+                ),
             ];
-            for sub in [[0, 1, 2], [0, 2, 3]] {
-                let colors = [
-                    shaded(
-                        sample_color(face.local_nodes[sub[0]]),
-                        p[sub[0]],
-                        p[sub[1]],
-                        p[sub[2]],
-                        view.eye,
-                    ),
-                    shaded(
-                        sample_color(face.local_nodes[sub[1]]),
-                        p[sub[0]],
-                        p[sub[1]],
-                        p[sub[2]],
-                        view.eye,
-                    ),
-                    shaded(
-                        sample_color(face.local_nodes[sub[2]]),
-                        p[sub[0]],
-                        p[sub[1]],
-                        p[sub[2]],
-                        view.eye,
-                    ),
-                ];
-                push_triangle(
-                    &mut triangles,
-                    p[sub[0]],
-                    p[sub[1]],
-                    p[sub[2]],
-                    colors[0],
-                    colors[1],
-                    colors[2],
-                    view,
-                );
-            }
-        } else {
-            let color = samples
-                .and_then(|samples| samples.first())
-                .map_or(default_color, |sample| color_for_vm(sample.von_mises));
-            let p = [
-                position(face.nodes[0]),
-                position(face.nodes[1]),
-                position(face.nodes[2]),
-            ];
-            let lit = shaded(color, p[0], p[1], p[2], view.eye);
-            push_triangle(&mut triangles, p[0], p[1], p[2], lit, lit, lit, view);
+            push_triangle(
+                &mut triangles,
+                p[0],
+                p[1],
+                p[2],
+                colors[0],
+                colors[1],
+                colors[2],
+                view,
+            );
         }
     }
 
     // Painter's algorithm: draw far triangles first. The render pass is
     // shared with egui and has no depth attachment, which is sufficient for
-    // the linear elements currently supported.
+    // the element sizes currently supported.
     triangles.sort_by(|a, b| a.depth.total_cmp(&b.depth));
     for triangle in triangles {
         for (position, color) in triangle.positions.iter().zip(triangle.colors) {
@@ -606,8 +660,23 @@ pub fn build_render_data(
             };
             for face in &boundary_faces {
                 if face.quadratic {
-                    for (a, b) in [(0, 3), (3, 1), (1, 4), (4, 2), (2, 5), (5, 0)] {
-                        insert(face.nodes[a], face.nodes[b]);
+                    if face.vertex_count == 3 {
+                        for (a, b) in [(0, 3), (3, 1), (1, 4), (4, 2), (2, 5), (5, 0)] {
+                            insert(face.nodes[a], face.nodes[b]);
+                        }
+                    } else {
+                        for (a, b) in [
+                            (0, 4),
+                            (4, 1),
+                            (1, 5),
+                            (5, 2),
+                            (2, 6),
+                            (6, 3),
+                            (3, 7),
+                            (7, 0),
+                        ] {
+                            insert(face.nodes[a], face.nodes[b]);
+                        }
                     }
                 } else {
                     for i in 0..face.vertex_count {
@@ -824,5 +893,40 @@ mod tests {
         assert_eq!(data.fill.len(), 2 * 3);
         // Four unique edges plus two marker lines per node in 2D.
         assert_eq!(data.lines.len(), 4 * 2 + mesh.nodes.len() * 2 * 2);
+    }
+
+    #[test]
+    fn quad8_2d_mesh_renders_six_triangles_and_edges() {
+        let mesh = fem_meshgen::unit_quad8();
+        let view = crate::camera::Camera::orbital().basis();
+        let data = build_render_data(
+            Some(&mesh),
+            None,
+            &BoundaryConditions::default(),
+            &BTreeSet::new(),
+            RenderOptions::default(),
+            &view,
+        );
+        assert_eq!(data.fill.len(), 6 * 3);
+        // Each of the four edges is split at its midside node.
+        assert_eq!(data.lines.len(), 8 * 2 + mesh.nodes.len() * 2 * 2);
+    }
+
+    #[test]
+    fn hex20_box_renders_six_subdivided_boundary_quads() {
+        let mesh = fem_meshgen::structured_box_hex20(1, 1, 1, [1.0, 1.0, 1.0]);
+        let view = crate::camera::Camera::orbital().basis();
+        let data = build_render_data(
+            Some(&mesh),
+            None,
+            &BoundaryConditions::default(),
+            &BTreeSet::new(),
+            RenderOptions::default(),
+            &view,
+        );
+        assert_eq!(boundary_surface_faces(&mesh).len(), 6);
+        // Each quadratic quadrilateral face is split into six triangles.
+        assert_eq!(data.fill.len(), 6 * 6 * 3);
+        assert!(!data.lines.is_empty());
     }
 }

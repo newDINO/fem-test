@@ -416,3 +416,80 @@ fn quad4_and_tet4_mixed_dimension_is_rejected() {
         MeshError::MixedDimensions { element: 1 }
     );
 }
+
+#[test]
+fn quad8_promotion_inserts_one_shared_midpoint_per_edge() {
+    let mesh = Mesh {
+        nodes: vec![
+            node(0.0, 0.0),
+            node(1.0, 0.0),
+            node(2.0, 0.0),
+            node(2.0, 1.0),
+            node(1.0, 1.0),
+            node(0.0, 1.0),
+        ],
+        elements: vec![
+            Element::Quad4([NodeId(0), NodeId(1), NodeId(4), NodeId(5)]),
+            Element::Quad4([NodeId(1), NodeId(2), NodeId(3), NodeId(4)]),
+        ],
+    };
+    mesh.validate().unwrap();
+    let promoted = mesh.promote_to_quad8().unwrap();
+    promoted.validate().unwrap();
+
+    // 6 vertices + 7 unique edges (8 per element minus one shared edge).
+    assert_eq!(promoted.nodes.len(), 13);
+    assert_eq!(promoted.elements.len(), 2);
+    assert_eq!(promoted.count_kind(fem_types::ElementKind::Quad4), 0);
+    assert_eq!(promoted.count_kind(fem_types::ElementKind::Quad8), 2);
+
+    let Element::Quad8(first) = promoted.elements[0] else {
+        panic!("expected Quad8");
+    };
+    let Element::Quad8(second) = promoted.elements[1] else {
+        panic!("expected Quad8");
+    };
+    // Shared edge is first element edge 1 (1-4) and second element edge 3 (4-1).
+    assert_eq!(first[5], second[7]);
+    let mid = promoted.node_position(first[5]);
+    assert!((mid[0] - 1.0).abs() < 1e-15 && (mid[1] - 0.5).abs() < 1e-15);
+
+    assert_eq!(
+        promoted.promote_to_quad8().unwrap_err(),
+        MeshError::ExpectedLinearQuadrilateral { element: 0 }
+    );
+    assert_eq!(
+        square_mesh().promote_to_quad8().unwrap_err(),
+        MeshError::ExpectedLinearQuadrilateral { element: 0 }
+    );
+}
+
+#[test]
+fn hex20_promotion_inserts_one_shared_midpoint_per_edge() {
+    let mesh = hex_mesh();
+    mesh.validate().unwrap();
+    let promoted = mesh.promote_to_hex20().unwrap();
+    promoted.validate().unwrap();
+
+    // 8 vertices + 12 unique edges.
+    assert_eq!(promoted.nodes.len(), 20);
+    assert_eq!(promoted.elements.len(), 1);
+    assert_eq!(promoted.count_kind(fem_types::ElementKind::Hex8), 0);
+    assert_eq!(promoted.count_kind(fem_types::ElementKind::Hex20), 1);
+
+    let Element::Hex20(hex) = promoted.elements[0] else {
+        panic!("expected Hex20");
+    };
+    // First edge midpoint (0-1) is at (0.5, 0, 0).
+    let mid = promoted.node_position(hex[8]);
+    assert!((mid[0] - 0.5).abs() < 1e-15 && mid[1].abs() < 1e-15 && mid[2].abs() < 1e-15);
+
+    assert_eq!(
+        promoted.promote_to_hex20().unwrap_err(),
+        MeshError::ExpectedLinearHexahedron { element: 0 }
+    );
+    assert_eq!(
+        tetra_mesh().promote_to_hex20().unwrap_err(),
+        MeshError::ExpectedLinearHexahedron { element: 0 }
+    );
+}

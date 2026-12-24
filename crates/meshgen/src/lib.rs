@@ -69,6 +69,29 @@ pub fn unit_quad4() -> Mesh {
     }
 }
 
+/// Generate a structured rectangle with `nx * ny` quadratic serendipity
+/// quadrilateral (Quad8) cells by promoting [`structured_rect_quad4`].
+pub fn structured_rect_quad8(nx: usize, ny: usize, width: f64, height: f64) -> Mesh {
+    if nx == 0 || ny == 0 {
+        return Mesh::default();
+    }
+    structured_rect_quad4(nx, ny, width, height)
+        .promote_to_quad8()
+        .expect("a structured Quad4 grid is valid and can be promoted")
+}
+
+/// Alias for [`structured_rect_quad8`].
+pub fn structured_rectangle_quad8(nx: usize, ny: usize, width: f64, height: f64) -> Mesh {
+    structured_rect_quad8(nx, ny, width, height)
+}
+
+/// A single unit quadratic quadrilateral spanning `[0, 1] x [0, 1]`.
+pub fn unit_quad8() -> Mesh {
+    unit_quad4()
+        .promote_to_quad8()
+        .expect("the unit Quad4 mesh can be promoted")
+}
+
 /// Generate a structured box `[0, size[0]] x [0, size[1]] x [0, size[2]]`
 /// with `nx * ny * nz` linear hexahedral (Hex8) cells.
 pub fn structured_box_hex8(nx: usize, ny: usize, nz: usize, size: [f64; 3]) -> Mesh {
@@ -114,6 +137,24 @@ pub fn structured_box_hex8(nx: usize, ny: usize, nz: usize, size: [f64; 3]) -> M
     }
 
     Mesh { nodes, elements }
+}
+
+/// Generate a structured box with `nx * ny * nz` quadratic serendipity
+/// hexahedral (Hex20) cells by promoting [`structured_box_hex8`].
+pub fn structured_box_hex20(nx: usize, ny: usize, nz: usize, size: [f64; 3]) -> Mesh {
+    if nx == 0 || ny == 0 || nz == 0 {
+        return Mesh::default();
+    }
+    structured_box_hex8(nx, ny, nz, size)
+        .promote_to_hex20()
+        .expect("a structured Hex8 grid is valid and can be promoted")
+}
+
+/// A single unit cube meshed as one Hex20 element.
+pub fn unit_hex20() -> Mesh {
+    unit_hex8()
+        .promote_to_hex20()
+        .expect("the unit Hex8 mesh can be promoted")
 }
 
 /// A single unit cube meshed as one Hex8 element.
@@ -296,5 +337,12 @@ mod tests {
         assert_eq!(hexes.nodes.len(), 4 * 3 * 3);
         assert_eq!(hexes.elements.len(), 3 * 2 * 2);
         assert_eq!(hexes.count_kind(fem_types::ElementKind::Hex8), 12);
+
+        let quad8 = structured_rect_quad8(2, 1, 2.0, 1.0);
+        quad8.validate().unwrap();
+        assert_eq!(quad8.count_kind(fem_types::ElementKind::Quad8), 2);
+        let hex20 = structured_box_hex20(2, 1, 1, [2.0, 1.0, 1.0]);
+        hex20.validate().unwrap();
+        assert_eq!(hex20.count_kind(fem_types::ElementKind::Hex20), 2);
     }
 }

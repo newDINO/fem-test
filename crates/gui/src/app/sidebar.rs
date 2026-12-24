@@ -79,6 +79,23 @@ impl FemApp {
                 {
                     self.promote_mesh_to_tet10();
                 }
+                let can_promote_hex = self.mesh.as_ref().is_some_and(|mesh| {
+                    !mesh.elements.is_empty()
+                        && mesh
+                            .elements
+                            .iter()
+                            .all(|element| matches!(element, Element::Hex8(_)))
+                });
+                if ui
+                    .add_enabled(
+                        can_promote_hex,
+                        egui::Button::new("升级为二次六面体（H20）"),
+                    )
+                    .on_disabled_hover_text("只有线性六面体（Hex8）网格可以升级为二次六面体")
+                    .clicked()
+                {
+                    self.promote_mesh_to_hex20();
+                }
             } else {
                 let can_promote = self.mesh.as_ref().is_some_and(|mesh| {
                     !mesh.elements.is_empty()
@@ -93,6 +110,23 @@ impl FemApp {
                     .clicked()
                 {
                     self.promote_mesh_to_tri6();
+                }
+                let can_promote_quad = self.mesh.as_ref().is_some_and(|mesh| {
+                    !mesh.elements.is_empty()
+                        && mesh
+                            .elements
+                            .iter()
+                            .all(|element| matches!(element, Element::Quad4(_)))
+                });
+                if ui
+                    .add_enabled(
+                        can_promote_quad,
+                        egui::Button::new("升级为二次四边形（Q8）"),
+                    )
+                    .on_disabled_hover_text("只有线性四边形（Quad4）网格可以升级为二次四边形")
+                    .clicked()
+                {
+                    self.promote_mesh_to_quad8();
                 }
             }
             ui.small(
@@ -209,7 +243,9 @@ impl FemApp {
                 ui.small("平面应变按单位厚度计算，截面厚度被忽略。");
             }
         } else {
-            ui.small("三维实体分析（Tet4/Tet10/Hex8）：每个节点 3 个自由度，截面厚度不参与计算。");
+            ui.small(
+                "三维实体分析（Tet4/Tet10/Hex8/Hex20）：每个节点 3 个自由度，截面厚度不参与计算。",
+            );
         }
 
         ui.separator();

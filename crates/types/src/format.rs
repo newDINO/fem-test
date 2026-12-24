@@ -5,7 +5,7 @@
 //! field rather than a binary header:
 //!
 //! ```text
-//! { "version": 5, "mesh": { ... }, ... }
+//! { "version": 6, "mesh": { ... }, ... }
 //! ```
 //!
 //! A reader checks `version` after decoding; a file with an incompatible
@@ -28,7 +28,7 @@ use crate::{
     ElemId, ElementStress, Material, Mesh, NodeId, SolveResult, StressSample, StressValue,
 };
 
-pub const VERSION: u16 = 5;
+pub const VERSION: u16 = 6;
 
 /// A file. The mesh is always present; the analysis fields form one unit:
 /// either all of `analysis`, `materials`, `sections` and
@@ -203,7 +203,8 @@ pub struct Results {
     pub reactions: Option<Vec<[f64; 3]>>,
     /// Per-element stress samples. Each element entry stores one or more
     /// samples in its reference element; constant-strain elements have one
-    /// sample, while Quad4/Tet10/Hex8 store one sample per local node.
+    /// sample, while Quad4/Quad8/Tet10/Hex8/Hex20 store one sample per local
+    /// node.
     pub stresses: Vec<Vec<StressValue>>,
     /// Diagnostic only; cannot be derived from the displacement field.
     #[serde(default)]

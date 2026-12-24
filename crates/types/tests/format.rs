@@ -375,6 +375,9 @@ fn quad4_and_hex8_meshes_roundtrip() {
     };
     let decoded = format::read_bytes(&encode(&File::new(quad.clone()))).unwrap();
     assert_eq!(decoded.mesh, quad);
+    let quad8 = quad.promote_to_quad8().unwrap();
+    let decoded = format::read_bytes(&encode(&File::new(quad8.clone()))).unwrap();
+    assert_eq!(decoded.mesh, quad8);
 
     let hex = Mesh {
         nodes: [
@@ -402,4 +405,7 @@ fn quad4_and_hex8_meshes_roundtrip() {
     };
     let decoded = format::read_bytes(&encode(&File::new(hex.clone()))).unwrap();
     assert_eq!(decoded.mesh, hex);
+    let hex20 = hex.promote_to_hex20().unwrap();
+    let decoded = format::read_bytes(&encode(&File::new(hex20.clone()))).unwrap();
+    assert_eq!(decoded.mesh, hex20);
 }
