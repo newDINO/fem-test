@@ -1,3 +1,4 @@
+mod examples;
 mod files;
 mod model;
 mod sidebar;
@@ -51,6 +52,7 @@ pub struct FemApp {
     stl_source: Option<FileRef>,
     project: Option<FileRef>,
     stl_dialog: Option<stl_import::StlImportState>,
+    show_example_dialog: bool,
     file_task: Option<platform::FileTask>,
     mesh: Option<Mesh>,
     report: Option<ImportReport>,
@@ -109,6 +111,7 @@ impl FemApp {
             stl_source: None,
             project: None,
             stl_dialog: None,
+            show_example_dialog: false,
             file_task: None,
             mesh: None,
             report: None,
@@ -262,6 +265,11 @@ impl eframe::App for FemApp {
         if self.stl_dialog.is_some() {
             let ctx = ui.ctx().clone();
             self.stl_import_dialog(&ctx);
+        }
+
+        if self.show_example_dialog {
+            let ctx = ui.ctx().clone();
+            self.example_dialog(&ctx);
         }
 
         // egui only repaints on input by default. A pending web task (file

@@ -109,6 +109,7 @@ impl FemApp {
 
     pub(super) fn open_file(&mut self, file: FileRef, bytes: &[u8]) {
         self.stl_dialog = None;
+        self.show_example_dialog = false;
         let extension = std::path::Path::new(file.name())
             .extension()
             .and_then(|value| value.to_str())
@@ -128,6 +129,7 @@ impl FemApp {
     }
 
     pub(super) fn load_3d_example(&mut self) {
+        self.show_example_dialog = false;
         const NX: usize = 6;
         const NY: usize = 2;
         const NZ: usize = 2;
@@ -192,6 +194,7 @@ impl FemApp {
     }
 
     pub(super) fn load_2d_example(&mut self) {
+        self.show_example_dialog = false;
         const SAMPLE_STL: &[u8] = include_bytes!("../../../../assets/plate.stl");
         let source = FileRef::embedded("plate.stl", SAMPLE_STL);
         self.stl_dialog = None;
@@ -199,6 +202,7 @@ impl FemApp {
     }
 
     pub(super) fn begin_stl_import(&mut self, source: FileRef) {
+        self.show_example_dialog = false;
         self.error = None;
         self.status = "请选择 STL 导入方式，然后点击“导入”".to_owned();
         self.stl_dialog = Some(StlImportState {

@@ -52,22 +52,12 @@ impl FemApp {
             {
                 self.save(ui.ctx(), true);
             }
-        });
-
-        ui.horizontal(|ui| {
             if ui
-                .add_enabled(!busy, egui::Button::new("3D 示例"))
-                .on_hover_text("加载程序生成的四面体悬臂梁示例")
+                .add_enabled(!busy, egui::Button::new("示例…"))
+                .on_hover_text("打开示例选择窗口")
                 .clicked()
             {
-                self.load_3d_example();
-            }
-            if ui
-                .add_enabled(!busy, egui::Button::new("2D 示例"))
-                .on_hover_text("加载内置的平面薄板 STL 示例")
-                .clicked()
-            {
-                self.load_2d_example();
+                self.show_example_dialog = true;
             }
         });
 
