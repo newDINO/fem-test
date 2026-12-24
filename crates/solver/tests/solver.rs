@@ -1253,3 +1253,51 @@ fn hex20_rejects_analysis_mismatch() {
         fem_solver::FemError::AnalysisMismatch(_)
     ));
 }
+
+#[test]
+fn mixed_linear_mesh_promotes_and_solves_as_mixed_quadratic() {
+    let nodes = [
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [2.0, 0.0, 0.0],
+    ]
+    .map(|position| Node { position })
+    .to_vec();
+    let linear = Mesh {
+        nodes,
+        elements: vec![
+            Element::Quad4([NodeId(0), NodeId(1), NodeId(2), NodeId(3)]),
+            Element::Tri3([NodeId(1), NodeId(4), NodeId(2)]),
+        ],
+    };
+    let mesh = linear.promote_to_quadratic().unwrap();
+    let model = uniform(mesh, Material::isotropic(1000.0, 0.25));
+    let strain = [0.01, -0.005, 0.003];
+    let mut bc = BoundaryConditions::default();
+    for (index, node) in model.mesh.nodes.iter().enumerate() {
+        let x = node.position[0];
+        let y = node.position[1];
+        let ux = strain[0] * x + 0.5 * strain[2] * y;
+        let uy = 0.5 * strain[2] * x + strain[1] * y;
+        bc.set_prescribed(fem_solver::DofId(index as u32 * 2), ux);
+        bc.set_prescribed(fem_solver::DofId(index as u32 * 2 + 1), uy);
+    }
+
+    let result = solve(&model, &bc).unwrap();
+    let d = model.materials[0].d_matrix_plane(model.analysis.plane_model().unwrap());
+    let expected = d * nalgebra::Vector3::from_column_slice(&strain);
+    let mut sample_counts = Vec::new();
+    for element_stress in &result.stresses {
+        sample_counts.push(element_stress.samples.len());
+        for sample in &element_stress.samples {
+            let actual = [sample.stress[0], sample.stress[1], sample.stress[3]];
+            for component in 0..3 {
+                assert!((actual[component] - expected[component]).abs() < 1e-8);
+            }
+        }
+    }
+    sample_counts.sort_unstable();
+    assert_eq!(sample_counts, vec![6, 8]);
+}

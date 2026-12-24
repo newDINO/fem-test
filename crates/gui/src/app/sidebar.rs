@@ -64,73 +64,33 @@ impl FemApp {
         if has_mesh {
             ui.separator();
             ui.heading("网格");
-            if self.analysis.is_3d() {
-                let can_promote = self.mesh.as_ref().is_some_and(|mesh| {
-                    !mesh.elements.is_empty()
-                        && mesh
-                            .elements
-                            .iter()
-                            .all(|element| matches!(element, Element::Tet4(_)))
-                });
-                if ui
-                    .add_enabled(can_promote, egui::Button::new("升级为二次四面体（T10）"))
-                    .on_disabled_hover_text("只有线性四面体（Tet4）网格可以升级为二次四面体")
-                    .clicked()
-                {
-                    self.promote_mesh_to_tet10();
-                }
-                let can_promote_hex = self.mesh.as_ref().is_some_and(|mesh| {
-                    !mesh.elements.is_empty()
-                        && mesh
-                            .elements
-                            .iter()
-                            .all(|element| matches!(element, Element::Hex8(_)))
-                });
-                if ui
-                    .add_enabled(
-                        can_promote_hex,
-                        egui::Button::new("升级为二次六面体（H20）"),
-                    )
-                    .on_disabled_hover_text("只有线性六面体（Hex8）网格可以升级为二次六面体")
-                    .clicked()
-                {
-                    self.promote_mesh_to_hex20();
-                }
+            let can_promote = self.mesh.as_ref().is_some_and(|mesh| {
+                !mesh.elements.is_empty()
+                    && mesh.elements.iter().all(|element| {
+                        if self.analysis.is_3d() {
+                            matches!(element, Element::Tet4(_) | Element::Hex8(_))
+                        } else {
+                            matches!(element, Element::Tri3(_) | Element::Quad4(_))
+                        }
+                    })
+            });
+            let promote_hint = if self.analysis.is_3d() {
+                "将混合的线性四面体（Tet4）和六面体（Hex8）分别升级为 Tet10 和 Hex20"
             } else {
-                let can_promote = self.mesh.as_ref().is_some_and(|mesh| {
-                    !mesh.elements.is_empty()
-                        && mesh
-                            .elements
-                            .iter()
-                            .all(|element| matches!(element, Element::Tri3(_)))
-                });
-                if ui
-                    .add_enabled(can_promote, egui::Button::new("升级为二次三角形（T6）"))
-                    .on_disabled_hover_text("只有线性三角形（Tri3）网格可以升级为二次三角形")
-                    .clicked()
-                {
-                    self.promote_mesh_to_tri6();
-                }
-                let can_promote_quad = self.mesh.as_ref().is_some_and(|mesh| {
-                    !mesh.elements.is_empty()
-                        && mesh
-                            .elements
-                            .iter()
-                            .all(|element| matches!(element, Element::Quad4(_)))
-                });
-                if ui
-                    .add_enabled(
-                        can_promote_quad,
-                        egui::Button::new("升级为二次四边形（Q8）"),
-                    )
-                    .on_disabled_hover_text("只有线性四边形（Quad4）网格可以升级为二次四边形")
-                    .clicked()
-                {
-                    self.promote_mesh_to_quad8();
-                }
+                "将混合的线性三角形（Tri3）和四边形（Quad4）分别升级为 Tri6 和 Quad8"
+            };
+            if ui
+                .add_enabled(can_promote, egui::Button::new("升级为二次单元"))
+                .on_hover_text(promote_hint)
+                .on_disabled_hover_text(format!(
+                    "{promote_hint}；仅支持全部由对应线性单元组成的网格"
+                ))
+                .clicked()
+            {
+                self.promote_mesh_to_quadratic();
             }
             ui.small(
-                "二次化会为每条边插入共享中点节点；原有节点上的边界条件保留，结果需重新求解。",
+                "二次化会为每条边插入共享中点节点；混合的线性单元会分别升级为对应的二次单元，原有节点上的边界条件保留，结果需重新求解。",
             );
 
             ui.separator();

@@ -493,3 +493,124 @@ fn hex20_promotion_inserts_one_shared_midpoint_per_edge() {
         MeshError::ExpectedLinearHexahedron { element: 0 }
     );
 }
+
+fn mixed_linear_2d_mesh() -> Mesh {
+    let positions = [
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [2.0, 0.0, 0.0],
+    ];
+    Mesh {
+        nodes: positions.map(|position| Node { position }).to_vec(),
+        elements: vec![
+            Element::Quad4([NodeId(0), NodeId(1), NodeId(2), NodeId(3)]),
+            Element::Tri3([NodeId(1), NodeId(4), NodeId(2)]),
+        ],
+    }
+}
+
+#[test]
+fn mixed_2d_linear_elements_promote_together_and_share_midpoints() {
+    let mesh = mixed_linear_2d_mesh();
+    mesh.validate().unwrap();
+    let promoted = mesh.promote_to_quadratic().unwrap();
+    promoted.validate().unwrap();
+
+    assert_eq!(promoted.count_kind(fem_types::ElementKind::Quad4), 0);
+    assert_eq!(promoted.count_kind(fem_types::ElementKind::Tri3), 0);
+    assert_eq!(promoted.count_kind(fem_types::ElementKind::Quad8), 1);
+    assert_eq!(promoted.count_kind(fem_types::ElementKind::Tri6), 1);
+    // 5 vertices + 6 unique edges (4 quad + 3 triangle - 1 shared edge).
+    assert_eq!(promoted.nodes.len(), 11);
+
+    let Element::Quad8(quad) = promoted.elements[0] else {
+        panic!("expected Quad8");
+    };
+    let Element::Tri6(tri) = promoted.elements[1] else {
+        panic!("expected Tri6");
+    };
+    // Quad edge 1-2 and triangle edge 2-1 share the same midpoint node.
+    assert_eq!(quad[5], tri[5]);
+    assert_eq!(
+        promoted.promote_to_quadratic().unwrap_err(),
+        MeshError::ExpectedLinearElement { element: 0 }
+    );
+
+    assert_eq!(mesh.promote_linear_to_quadratic().unwrap(), promoted);
+}
+
+fn mixed_linear_3d_mesh() -> Mesh {
+    let positions = [
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 1.0],
+        [1.0, 1.0, 1.0],
+        [0.0, 1.0, 1.0],
+        [2.0, 0.0, 0.0],
+        [3.0, 0.0, 0.0],
+        [2.0, 1.0, 0.0],
+        [2.0, 0.0, 1.0],
+    ];
+    Mesh {
+        nodes: positions.map(|position| Node { position }).to_vec(),
+        elements: vec![
+            Element::Hex8([
+                NodeId(0),
+                NodeId(1),
+                NodeId(2),
+                NodeId(3),
+                NodeId(4),
+                NodeId(5),
+                NodeId(6),
+                NodeId(7),
+            ]),
+            Element::Tet4([NodeId(8), NodeId(9), NodeId(10), NodeId(11)]),
+        ],
+    }
+}
+
+#[test]
+fn mixed_3d_linear_elements_promote_together() {
+    let mesh = mixed_linear_3d_mesh();
+    mesh.validate().unwrap();
+    let promoted = mesh.promote_to_quadratic().unwrap();
+    promoted.validate().unwrap();
+
+    assert_eq!(promoted.count_kind(fem_types::ElementKind::Hex20), 1);
+    assert_eq!(promoted.count_kind(fem_types::ElementKind::Tet10), 1);
+    assert_eq!(promoted.count_kind(fem_types::ElementKind::Hex8), 0);
+    assert_eq!(promoted.count_kind(fem_types::ElementKind::Tet4), 0);
+    // 12 vertices + 18 unique edges (12 hex + 6 tet).
+    assert_eq!(promoted.nodes.len(), 30);
+
+    assert!(matches!(promoted.elements[0], Element::Hex20(_)));
+    assert!(matches!(promoted.elements[1], Element::Tet10(_)));
+    assert_eq!(
+        promoted.promote_to_quadratic().unwrap_err(),
+        MeshError::ExpectedLinearElement { element: 0 }
+    );
+}
+
+#[test]
+fn combined_promotion_rejects_mixed_linear_and_quadratic_meshes() {
+    let quadratic = quad_mesh().promote_to_quad8().unwrap();
+    let mut mixed = quadratic.clone();
+    mixed
+        .nodes
+        .extend_from_slice(&[node(3.0, 0.0), node(4.0, 0.0), node(3.0, 1.0)]);
+    mixed.elements.push(Element::Tri3([
+        NodeId(mixed.nodes.len() as u32 - 3),
+        NodeId(mixed.nodes.len() as u32 - 2),
+        NodeId(mixed.nodes.len() as u32 - 1),
+    ]));
+    mixed.validate().unwrap();
+    assert_eq!(
+        mixed.promote_to_quadratic().unwrap_err(),
+        MeshError::ExpectedLinearElement { element: 0 }
+    );
+}

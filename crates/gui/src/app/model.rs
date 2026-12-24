@@ -15,11 +15,11 @@ impl FemApp {
             .map(|mesh| DofMap::from_analysis(mesh.nodes.len(), self.analysis))
     }
 
-    pub(super) fn promote_mesh_to_tri6(&mut self) {
+    pub(super) fn promote_mesh_to_quadratic(&mut self) {
         let Some(mesh) = self.mesh.as_ref() else {
             return;
         };
-        match mesh.promote_to_tri6() {
+        match mesh.promote_to_quadratic() {
             Ok(promoted) => {
                 let node_count = promoted.nodes.len();
                 let element_count = promoted.elements.len();
@@ -28,82 +28,7 @@ impl FemApp {
                 self.selection.clear();
                 self.error = None;
                 self.status = format!(
-                    "已升级为二次三角形：{node_count} 个节点、{element_count} 个 Tri6 单元；请重新求解"
-                );
-                self.sync_editor_from_selection();
-                self.mark_dirty();
-            }
-            Err(error) => {
-                self.error = Some(error.to_string());
-                self.status = "网格二次化失败".to_owned();
-            }
-        }
-    }
-
-    pub(super) fn promote_mesh_to_tet10(&mut self) {
-        let Some(mesh) = self.mesh.as_ref() else {
-            return;
-        };
-        match mesh.promote_to_tet10() {
-            Ok(promoted) => {
-                let node_count = promoted.nodes.len();
-                let element_count = promoted.elements.len();
-                self.mesh = Some(promoted);
-                self.result = None;
-                self.selection.clear();
-                self.error = None;
-                self.status = format!(
-                    "已升级为二次四面体：{node_count} 个节点、{element_count} 个 Tet10 单元；请重新求解"
-                );
-                self.sync_editor_from_selection();
-                self.mark_dirty();
-            }
-            Err(error) => {
-                self.error = Some(error.to_string());
-                self.status = "网格二次化失败".to_owned();
-            }
-        }
-    }
-
-    pub(super) fn promote_mesh_to_quad8(&mut self) {
-        let Some(mesh) = self.mesh.as_ref() else {
-            return;
-        };
-        match mesh.promote_to_quad8() {
-            Ok(promoted) => {
-                let node_count = promoted.nodes.len();
-                let element_count = promoted.elements.len();
-                self.mesh = Some(promoted);
-                self.result = None;
-                self.selection.clear();
-                self.error = None;
-                self.status = format!(
-                    "已升级为二次四边形：{node_count} 个节点、{element_count} 个 Quad8 单元；请重新求解"
-                );
-                self.sync_editor_from_selection();
-                self.mark_dirty();
-            }
-            Err(error) => {
-                self.error = Some(error.to_string());
-                self.status = "网格二次化失败".to_owned();
-            }
-        }
-    }
-
-    pub(super) fn promote_mesh_to_hex20(&mut self) {
-        let Some(mesh) = self.mesh.as_ref() else {
-            return;
-        };
-        match mesh.promote_to_hex20() {
-            Ok(promoted) => {
-                let node_count = promoted.nodes.len();
-                let element_count = promoted.elements.len();
-                self.mesh = Some(promoted);
-                self.result = None;
-                self.selection.clear();
-                self.error = None;
-                self.status = format!(
-                    "已升级为二次六面体：{node_count} 个节点、{element_count} 个 Hex20 单元；请重新求解"
+                    "已升级为二次单元：{node_count} 个节点、{element_count} 个单元；请重新求解"
                 );
                 self.sync_editor_from_selection();
                 self.mark_dirty();

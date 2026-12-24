@@ -662,6 +662,140 @@ impl Mesh {
         mesh.validate()?;
         Ok(mesh)
     }
+
+    /// Promote all linear elements in a mixed linear mesh to their matching
+    /// straight-sided quadratic elements (Tri3 -> Tri6, Quad4 -> Quad8,
+    /// Tet4 -> Tet10, Hex8 -> Hex20). One shared midpoint node is inserted
+    /// per unique edge, so interfaces between mixed linear element types stay
+    /// conforming after promotion.
+    pub fn promote_to_quadratic(&self) -> Result<Mesh, MeshError> {
+        self.validate()?;
+
+        let mut nodes = self.nodes.clone();
+        let mut midpoint_by_edge: BTreeMap<(u32, u32), NodeId> = BTreeMap::new();
+        let mut elements = Vec::with_capacity(self.elements.len());
+
+        for (index, element) in self.elements.iter().enumerate() {
+            match *element {
+                Element::Tri3(tri) => {
+                    let mut midside = [NodeId(0); 3];
+                    for (edge_index, [a_index, b_index]) in
+                        [[0, 1], [1, 2], [2, 0]].into_iter().enumerate()
+                    {
+                        midside[edge_index] = shared_midpoint(
+                            &self.nodes,
+                            &mut nodes,
+                            &mut midpoint_by_edge,
+                            tri[a_index],
+                            tri[b_index],
+                        );
+                    }
+                    elements.push(Element::Tri6([
+                        tri[0], tri[1], tri[2], midside[0], midside[1], midside[2],
+                    ]));
+                }
+                Element::Quad4(quad) => {
+                    let mut midside = [NodeId(0); 4];
+                    for (edge_index, [a_index, b_index]) in QUAD_EDGES.iter().enumerate() {
+                        midside[edge_index] = shared_midpoint(
+                            &self.nodes,
+                            &mut nodes,
+                            &mut midpoint_by_edge,
+                            quad[*a_index],
+                            quad[*b_index],
+                        );
+                    }
+                    elements.push(Element::Quad8([
+                        quad[0], quad[1], quad[2], quad[3], midside[0], midside[1], midside[2],
+                        midside[3],
+                    ]));
+                }
+                Element::Tet4(tet) => {
+                    let mut midside = [NodeId(0); 6];
+                    for (edge_index, [a_index, b_index]) in TET_EDGES.iter().enumerate() {
+                        midside[edge_index] = shared_midpoint(
+                            &self.nodes,
+                            &mut nodes,
+                            &mut midpoint_by_edge,
+                            tet[*a_index],
+                            tet[*b_index],
+                        );
+                    }
+                    elements.push(Element::Tet10([
+                        tet[0], tet[1], tet[2], tet[3], midside[0], midside[1], midside[2],
+                        midside[3], midside[4], midside[5],
+                    ]));
+                }
+                Element::Hex8(hex) => {
+                    let mut midside = [NodeId(0); 12];
+                    for (edge_index, [a_index, b_index]) in HEX_EDGES.iter().enumerate() {
+                        midside[edge_index] = shared_midpoint(
+                            &self.nodes,
+                            &mut nodes,
+                            &mut midpoint_by_edge,
+                            hex[*a_index],
+                            hex[*b_index],
+                        );
+                    }
+                    elements.push(Element::Hex20([
+                        hex[0],
+                        hex[1],
+                        hex[2],
+                        hex[3],
+                        hex[4],
+                        hex[5],
+                        hex[6],
+                        hex[7],
+                        midside[0],
+                        midside[1],
+                        midside[2],
+                        midside[3],
+                        midside[4],
+                        midside[5],
+                        midside[6],
+                        midside[7],
+                        midside[8],
+                        midside[9],
+                        midside[10],
+                        midside[11],
+                    ]));
+                }
+                _ => return Err(MeshError::ExpectedLinearElement { element: index }),
+            }
+        }
+
+        let mesh = Mesh { nodes, elements };
+        mesh.validate()?;
+        Ok(mesh)
+    }
+
+    /// Alias for [`Mesh::promote_to_quadratic`].
+    pub fn promote_linear_to_quadratic(&self) -> Result<Mesh, MeshError> {
+        self.promote_to_quadratic()
+    }
+}
+
+fn shared_midpoint(
+    base_nodes: &[Node],
+    nodes: &mut Vec<Node>,
+    midpoint_by_edge: &mut BTreeMap<(u32, u32), NodeId>,
+    a: NodeId,
+    b: NodeId,
+) -> NodeId {
+    let key = (a.0.min(b.0), a.0.max(b.0));
+    *midpoint_by_edge.entry(key).or_insert_with(|| {
+        let pa = base_nodes[a.index()].position;
+        let pb = base_nodes[b.index()].position;
+        let id = NodeId(nodes.len() as u32);
+        nodes.push(Node {
+            position: [
+                0.5 * (pa[0] + pb[0]),
+                0.5 * (pa[1] + pb[1]),
+                0.5 * (pa[2] + pb[2]),
+            ],
+        });
+        id
+    })
 }
 
 /// Check that the isoparametric Tri6 mapping has a valid Jacobian at the
@@ -1166,6 +1300,7 @@ pub enum MeshError {
     ExpectedLinearQuadrilateral { element: usize },
     ExpectedLinearTetrahedron { element: usize },
     ExpectedLinearHexahedron { element: usize },
+    ExpectedLinearElement { element: usize },
 }
 
 impl fmt::Display for MeshError {
@@ -1213,6 +1348,12 @@ impl fmt::Display for MeshError {
                 write!(
                     f,
                     "element {element} is not a linear hexahedron; only Hex8 meshes can be promoted"
+                )
+            }
+            Self::ExpectedLinearElement { element } => {
+                write!(
+                    f,
+                    "element {element} is not a supported linear element; only purely linear meshes can be promoted together"
                 )
             }
         }
