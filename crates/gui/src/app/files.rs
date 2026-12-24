@@ -12,6 +12,7 @@ use fem_types::format::{self, File as ProjectFile, Results};
 use crate::platform::{self, FileRef, TaskOutcome};
 
 use super::FemApp;
+use super::stl_import::StlImportState;
 
 impl FemApp {
     pub(super) fn start_file_task(&mut self, task: platform::FileTask) {
@@ -107,7 +108,7 @@ impl FemApp {
     }
 
     pub(super) fn open_file(&mut self, file: FileRef, bytes: &[u8]) {
-        self.show_stl_dialog = false;
+        self.stl_dialog = None;
         let extension = std::path::Path::new(file.name())
             .extension()
             .and_then(|value| value.to_str())
@@ -115,10 +116,7 @@ impl FemApp {
 
         match extension.as_deref() {
             Some("fem") => self.load_fem(file, bytes),
-            Some("stl") => {
-                self.load_stl_source(file, bytes);
-                self.show_stl_dialog = self.error.is_none();
-            }
+            Some("stl") => self.begin_stl_import(file),
             _ => {
                 self.error = Some(format!(
                     "无法识别 {}：请选择 .fem 项目或 .stl 网格",
@@ -183,6 +181,7 @@ impl FemApp {
         self.needs_fit = true;
         self.stl_source = None;
         self.project = None;
+        self.stl_dialog = None;
         self.error = None;
         self.camera.set_orbital_default();
         self.status = format!(
@@ -195,28 +194,25 @@ impl FemApp {
     pub(super) fn load_2d_example(&mut self) {
         const SAMPLE_STL: &[u8] = include_bytes!("../../../../assets/plate.stl");
         let source = FileRef::embedded("plate.stl", SAMPLE_STL);
-        self.load_stl_source(source, SAMPLE_STL);
-        self.show_stl_dialog = false;
+        self.stl_dialog = None;
+        self.load_stl_source_with_mode(source, SAMPLE_STL, StlImportMode::Plane2D);
     }
 
-    pub(super) fn load_stl_source(&mut self, source: FileRef, bytes: &[u8]) {
-        // Auto-detect on open: planar sheets keep the existing 2D importer;
-        // everything else is tried as a closed solid with the simple
-        // incremental Delaunay tetrahedralizer.
-        let plane_options = StlImportOptions {
-            drop_axis: self.drop_axis,
-            weld_tolerance: None,
-        };
-        match load_stl_bytes(bytes, plane_options) {
-            Ok((mesh, report)) => self.apply_plane_stl(source, mesh, report),
-            Err(ImportError::NonPlanar(_)) => {
-                self.load_stl_source_with_mode(source, bytes, StlImportMode::Solid3D);
-            }
-            Err(error) => self.fail_stl_import(error),
-        }
+    pub(super) fn begin_stl_import(&mut self, source: FileRef) {
+        self.error = None;
+        self.status = "请选择 STL 导入方式，然后点击“导入”".to_owned();
+        self.stl_dialog = Some(StlImportState {
+            source,
+            imported_mode: None,
+        });
     }
 
-    fn load_stl_source_with_mode(&mut self, source: FileRef, bytes: &[u8], mode: StlImportMode) {
+    fn load_stl_source_with_mode(
+        &mut self,
+        source: FileRef,
+        bytes: &[u8],
+        mode: StlImportMode,
+    ) -> bool {
         self.stl_mode = mode;
         match mode {
             StlImportMode::Plane2D => {
@@ -225,8 +221,14 @@ impl FemApp {
                     weld_tolerance: None,
                 };
                 match load_stl_bytes(bytes, options) {
-                    Ok((mesh, report)) => self.apply_plane_stl(source, mesh, report),
-                    Err(error) => self.fail_stl_import(error),
+                    Ok((mesh, report)) => {
+                        self.apply_plane_stl(source, mesh, report);
+                        true
+                    }
+                    Err(error) => {
+                        self.fail_stl_import(error);
+                        false
+                    }
                 }
             }
             StlImportMode::Solid3D => {
@@ -239,8 +241,14 @@ impl FemApp {
                     SolidImportOptions::default(),
                     &tetra_options,
                 ) {
-                    Ok((mesh, report)) => self.apply_solid_stl(source, mesh, report),
-                    Err(error) => self.fail_stl_import(error),
+                    Ok((mesh, report)) => {
+                        self.apply_solid_stl(source, mesh, report);
+                        true
+                    }
+                    Err(error) => {
+                        self.fail_stl_import(error);
+                        false
+                    }
                 }
             }
         }
@@ -320,23 +328,33 @@ impl FemApp {
         self.status = "STL 导入失败".to_owned();
     }
 
-    pub(super) fn reload_stl(&mut self) {
-        if let Some(source) = self.stl_source.clone() {
-            // Re-importing rebuilds the mesh, but the user may have already
-            // saved this model as a project; keep Ctrl+S pointing at that file.
-            let project = self.project.clone();
-            let mode = self.stl_mode;
-            match source.read() {
-                Ok(bytes) => {
-                    self.load_stl_source_with_mode(source, &bytes, mode);
-                    if self.error.is_none() {
-                        self.project = project;
-                    }
-                }
-                Err(error) => {
-                    self.error = Some(error);
-                    self.status = "STL 重新读取失败".to_owned();
-                }
+    pub(super) fn import_stl(&mut self) {
+        let Some((source, reimport)) = self
+            .stl_dialog
+            .as_ref()
+            .map(|state| (state.source.clone(), state.imported_mode.is_some()))
+        else {
+            return;
+        };
+        // Re-importing rebuilds the mesh, but the user may have already
+        // saved this model as a project; keep Ctrl+S pointing at that file.
+        let project = self.project.clone();
+        let mode = self.stl_mode;
+        let bytes = match source.read() {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.error = Some(error);
+                self.status = "STL 读取失败".to_owned();
+                return;
+            }
+        };
+        self.error = None;
+        if self.load_stl_source_with_mode(source, &bytes, mode) {
+            if let Some(state) = &mut self.stl_dialog {
+                state.imported_mode = Some(mode);
+            }
+            if reimport {
+                self.project = project;
             }
         }
     }
@@ -438,6 +456,7 @@ impl FemApp {
         }
         self.stl_source = None;
         self.project = Some(source);
+        self.stl_dialog = None;
         if let Some(scale) = deformation_scale {
             self.deformation_scale = scale;
         }

@@ -1,7 +1,7 @@
-mod dialogs;
 mod files;
 mod model;
 mod sidebar;
+mod stl_import;
 mod viewport;
 
 use std::collections::BTreeSet;
@@ -50,7 +50,7 @@ pub struct FemApp {
     solid_min_quality: f64,
     stl_source: Option<FileRef>,
     project: Option<FileRef>,
-    show_stl_dialog: bool,
+    stl_dialog: Option<stl_import::StlImportState>,
     file_task: Option<platform::FileTask>,
     mesh: Option<Mesh>,
     report: Option<ImportReport>,
@@ -108,7 +108,7 @@ impl FemApp {
             solid_min_quality: 0.0,
             stl_source: None,
             project: None,
-            show_stl_dialog: false,
+            stl_dialog: None,
             file_task: None,
             mesh: None,
             report: None,
@@ -259,7 +259,7 @@ impl eframe::App for FemApp {
             self.viewport_ui(ui);
         });
 
-        if self.show_stl_dialog {
+        if self.stl_dialog.is_some() {
             let ctx = ui.ctx().clone();
             self.stl_import_dialog(&ctx);
         }
