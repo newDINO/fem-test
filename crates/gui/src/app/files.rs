@@ -193,6 +193,129 @@ impl FemApp {
         self.mark_dirty();
     }
 
+    pub(super) fn load_3d_hex_example(&mut self) {
+        self.show_example_dialog = false;
+        const NX: usize = 6;
+        const NY: usize = 2;
+        const NZ: usize = 2;
+        const LENGTH: f64 = 6.0;
+        const WIDTH: f64 = 2.0;
+        const HEIGHT: f64 = 1.0;
+
+        let mesh = fem_meshgen::structured_box_hex8(NX, NY, NZ, [LENGTH, WIDTH, HEIGHT]);
+        let node_count = mesh.nodes.len();
+        let element_count = mesh.elements.len();
+        let analysis = Analysis::Solid3D;
+        let dofs = DofMap::from_analysis(node_count, analysis);
+
+        let mut bc = BoundaryConditions::default();
+        let right_nodes: Vec<NodeId> = mesh
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| (node.position[0] - LENGTH).abs() < 1e-12)
+            .map(|(index, _)| NodeId(index as u32))
+            .collect();
+        for (index, node) in mesh.nodes.iter().enumerate() {
+            let id = NodeId(index as u32);
+            if node.position[0].abs() < 1e-12 {
+                for component in 0..3 {
+                    bc.set_prescribed(dofs.dof(id, component), 0.0);
+                }
+            }
+        }
+        if !right_nodes.is_empty() {
+            let force = -10.0 / right_nodes.len() as f64;
+            for node in right_nodes {
+                bc.set_force(dofs.dof(node, 1), force);
+            }
+        }
+
+        self.mesh = Some(mesh);
+        self.analysis = analysis;
+        self.materials = vec![Material::default()];
+        self.material_index = 0;
+        self.sections = vec![Section::default()];
+        self.section_index = 0;
+        self.element_sections = SectionAssignment::Uniform(SectionId(0));
+        self.bc = bc;
+        self.result = None;
+        self.report = None;
+        self.solid_report = None;
+        self.selection.clear();
+        self.needs_fit = true;
+        self.stl_source = None;
+        self.project = None;
+        self.stl_dialog = None;
+        self.error = None;
+        self.camera.set_orbital_default();
+        self.status = format!(
+            "已加载程序生成的 3D 六面体示例：{node_count} 个节点、{element_count} 个 Hex8 单元；已预置左端固定、右端 -Y 载荷，可直接求解"
+        );
+        self.sync_editor_from_selection();
+        self.mark_dirty();
+    }
+
+    pub(super) fn load_2d_quad_example(&mut self) {
+        self.show_example_dialog = false;
+        const NX: usize = 8;
+        const NY: usize = 2;
+        const LENGTH: f64 = 10.0;
+        const HEIGHT: f64 = 2.0;
+
+        let mesh = fem_meshgen::structured_rect_quad4(NX, NY, LENGTH, HEIGHT);
+        let node_count = mesh.nodes.len();
+        let element_count = mesh.elements.len();
+        let analysis = Analysis::Plane(PlaneModel::PlaneStress);
+        let dofs = DofMap::from_analysis(node_count, analysis);
+
+        let mut bc = BoundaryConditions::default();
+        let right_nodes: Vec<NodeId> = mesh
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| (node.position[0] - LENGTH).abs() < 1e-12)
+            .map(|(index, _)| NodeId(index as u32))
+            .collect();
+        for (index, node) in mesh.nodes.iter().enumerate() {
+            let id = NodeId(index as u32);
+            if node.position[0].abs() < 1e-12 {
+                bc.set_prescribed(dofs.dof(id, 0), 0.0);
+                bc.set_prescribed(dofs.dof(id, 1), 0.0);
+            }
+        }
+        if !right_nodes.is_empty() {
+            let force = -10.0 / right_nodes.len() as f64;
+            for node in right_nodes {
+                bc.set_force(dofs.dof(node, 1), force);
+            }
+        }
+
+        self.mesh = Some(mesh);
+        self.analysis = analysis;
+        self.materials = vec![Material::default()];
+        self.material_index = 0;
+        self.sections = vec![Section::default()];
+        self.section_index = 0;
+        self.element_sections = SectionAssignment::Uniform(SectionId(0));
+        self.bc = bc;
+        self.result = None;
+        self.report = None;
+        self.solid_report = None;
+        self.selection.clear();
+        self.needs_fit = true;
+        self.stl_source = None;
+        self.project = None;
+        self.stl_dialog = None;
+        self.error = None;
+        self.camera.set_planar();
+        self.status = format!(
+            "已加载程序生成的 2D 四边形示例：{node_count} 个节点、{element_count} 个 Quad4 单元；已预置左端固定、右端 -Y 载荷，可直接求解"
+        );
+        self.sync_editor_from_selection();
+        self.mark_dirty();
+    }
+
     pub(super) fn load_2d_example(&mut self) {
         self.show_example_dialog = false;
         const SAMPLE_STL: &[u8] = include_bytes!("../../../../assets/plate.stl");

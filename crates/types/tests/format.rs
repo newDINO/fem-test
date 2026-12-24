@@ -353,3 +353,53 @@ fn solid_tet4_model_and_results_roundtrip() {
     assert_eq!(rebuilt.stresses, result.stresses);
     assert!((rebuilt.max_displacement - result.max_displacement).abs() < 1e-15);
 }
+
+#[test]
+fn quad4_and_hex8_meshes_roundtrip() {
+    let quad = Mesh {
+        nodes: vec![
+            Node {
+                position: [0.0, 0.0, 0.0],
+            },
+            Node {
+                position: [1.0, 0.0, 0.0],
+            },
+            Node {
+                position: [1.0, 1.0, 0.0],
+            },
+            Node {
+                position: [0.0, 1.0, 0.0],
+            },
+        ],
+        elements: vec![Element::Quad4([NodeId(0), NodeId(1), NodeId(2), NodeId(3)])],
+    };
+    let decoded = format::read_bytes(&encode(&File::new(quad.clone()))).unwrap();
+    assert_eq!(decoded.mesh, quad);
+
+    let hex = Mesh {
+        nodes: [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [0.0, 1.0, 1.0],
+        ]
+        .map(|position| Node { position })
+        .to_vec(),
+        elements: vec![Element::Hex8([
+            NodeId(0),
+            NodeId(1),
+            NodeId(2),
+            NodeId(3),
+            NodeId(4),
+            NodeId(5),
+            NodeId(6),
+            NodeId(7),
+        ])],
+    };
+    let decoded = format::read_bytes(&encode(&File::new(hex.clone()))).unwrap();
+    assert_eq!(decoded.mesh, hex);
+}

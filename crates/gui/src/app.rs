@@ -24,8 +24,10 @@ fn mesh_summary(mesh: &Mesh) -> String {
     for (kind, label) in [
         (ElementKind::Tri3, "Tri3"),
         (ElementKind::Tri6, "Tri6"),
+        (ElementKind::Quad4, "Quad4"),
         (ElementKind::Tet4, "Tet4"),
         (ElementKind::Tet10, "Tet10"),
+        (ElementKind::Hex8, "Hex8"),
     ] {
         let count = mesh.count_kind(kind);
         if count > 0 {

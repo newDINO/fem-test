@@ -35,15 +35,17 @@ pub struct Node {
 pub enum ElementKind {
     Tri3,
     Tri6,
+    Quad4,
     Tet4,
     Tet10,
+    Hex8,
 }
 
 impl ElementKind {
     pub const fn dimension(self) -> usize {
         match self {
-            Self::Tri3 | Self::Tri6 => 2,
-            Self::Tet4 | Self::Tet10 => 3,
+            Self::Tri3 | Self::Tri6 | Self::Quad4 => 2,
+            Self::Tet4 | Self::Tet10 | Self::Hex8 => 3,
         }
     }
 }
@@ -55,27 +57,70 @@ pub const TET_EDGES: [[usize; 2]; 6] = [[0, 1], [1, 2], [2, 0], [0, 3], [1, 3], 
 /// outward-facing node order. A negatively oriented element reverses each face.
 pub const TET_FACES: [[usize; 3]; 4] = [[1, 2, 3], [0, 3, 2], [0, 1, 3], [0, 2, 1]];
 
+/// Local edge order of a quadrilateral `(0-1, 1-2, 2-3, 3-0)`.
+pub const QUAD_EDGES: [[usize; 2]; 4] = [[0, 1], [1, 2], [2, 3], [3, 0]];
+
+/// Local edge order of a hexahedron: bottom cycle, top cycle, vertical edges.
+pub const HEX_EDGES: [[usize; 2]; 12] = [
+    [0, 1],
+    [1, 2],
+    [2, 3],
+    [3, 0],
+    [4, 5],
+    [5, 6],
+    [6, 7],
+    [7, 4],
+    [0, 4],
+    [1, 5],
+    [2, 6],
+    [3, 7],
+];
+
+/// The six quadrilateral faces of a positively oriented hexahedron, with
+/// outward-facing node order. A negatively oriented element reverses each face.
+pub const HEX_FACES: [[usize; 4]; 6] = [
+    [0, 3, 2, 1],
+    [4, 5, 6, 7],
+    [0, 1, 5, 4],
+    [1, 2, 6, 5],
+    [2, 3, 7, 6],
+    [3, 0, 4, 7],
+];
+
 /// One finite element.
 ///
 /// Node ordering for [`Element::Tri6`]: the first three nodes are the vertices
 /// `(0, 1, 2)` and the last three nodes are the edge midpoints on edges
 /// `(0-1, 1-2, 2-0)`.
 ///
+/// Node ordering for [`Element::Quad4`]: four vertices `(0, 1, 2, 3)` in
+/// boundary order (counter-clockwise or clockwise). The reference element is
+/// `[-1, 1] x [-1, 1]` with local nodes `(-1,-1)`, `(1,-1)`, `(1,1)`,
+/// `(-1,1)`.
+///
 /// Node ordering for [`Element::Tet4`]: four vertices `(0, 1, 2, 3)`. A
 /// positive signed volume is `dot(p1 - p0, cross(p2 - p0, p3 - p0)) > 0`.
 ///
 /// Node ordering for [`Element::Tet10`]: the first four nodes are the vertices
 /// `(0, 1, 2, 3)` and the last six nodes are the midpoints of the edges in
-/// [`TET_EDGES`] order `(0-1, 1-2, 2-0, 0-3, 1-3, 2-3)`. Elements are stored
-/// in a single ordered list so that [`ElemId`], section assignments, results
-/// and rendering all share one index.
+/// [`TET_EDGES`] order `(0-1, 1-2, 2-0, 0-3, 1-3, 2-3)`.
+///
+/// Node ordering for [`Element::Hex8`]: nodes `0..3` are the bottom face in
+/// boundary order and nodes `4..7` are the corresponding top face vertices.
+/// The reference element is `[-1, 1]^3` with local nodes `(±1, ±1, ±1)` in
+/// that same order; the standard mapping has a positive Jacobian determinant.
+///
+/// Elements are stored in a single ordered list so that [`ElemId`], section
+/// assignments, results and rendering all share one index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Element {
     Tri3([NodeId; 3]),
     Tri6([NodeId; 6]),
+    Quad4([NodeId; 4]),
     Tet4([NodeId; 4]),
     Tet10([NodeId; 10]),
+    Hex8([NodeId; 8]),
 }
 
 impl Element {
@@ -83,8 +128,10 @@ impl Element {
         match self {
             Self::Tri3(_) => ElementKind::Tri3,
             Self::Tri6(_) => ElementKind::Tri6,
+            Self::Quad4(_) => ElementKind::Quad4,
             Self::Tet4(_) => ElementKind::Tet4,
             Self::Tet10(_) => ElementKind::Tet10,
+            Self::Hex8(_) => ElementKind::Hex8,
         }
     }
 
@@ -96,8 +143,10 @@ impl Element {
         match self {
             Self::Tri3(_) => 3,
             Self::Tri6(_) => 6,
+            Self::Quad4(_) => 4,
             Self::Tet4(_) => 4,
             Self::Tet10(_) => 10,
+            Self::Hex8(_) => 8,
         }
     }
 
@@ -105,8 +154,10 @@ impl Element {
         match self {
             Self::Tri3(nodes) => nodes,
             Self::Tri6(nodes) => nodes,
+            Self::Quad4(nodes) => nodes,
             Self::Tet4(nodes) => nodes,
             Self::Tet10(nodes) => nodes,
+            Self::Hex8(nodes) => nodes,
         }
     }
 
@@ -124,6 +175,10 @@ impl Element {
                 ([nodes[1], nodes[2]], Some(nodes[4])),
                 ([nodes[2], nodes[0]], Some(nodes[5])),
             ],
+            Self::Quad4(nodes) => QUAD_EDGES
+                .iter()
+                .map(|edge| ([nodes[edge[0]], nodes[edge[1]]], None))
+                .collect(),
             Self::Tet4(nodes) => TET_EDGES
                 .iter()
                 .map(|edge| ([nodes[edge[0]], nodes[edge[1]]], None))
@@ -137,6 +192,10 @@ impl Element {
                         Some(nodes[4 + edge_index]),
                     )
                 })
+                .collect(),
+            Self::Hex8(nodes) => HEX_EDGES
+                .iter()
+                .map(|edge| ([nodes[edge[0]], nodes[edge[1]]], None))
                 .collect(),
         }
     }
@@ -311,6 +370,13 @@ impl Mesh {
                         return Err(MeshError::DegenerateElement { element: index });
                     }
                 }
+                Element::Quad4(quad) => {
+                    let coords = self.node_coords(quad);
+                    let coords2 = coords.map(|p| [p[0], p[1]]);
+                    if !valid_quad4_mapping(&coords2, area_tolerance) {
+                        return Err(MeshError::DegenerateElement { element: index });
+                    }
+                }
                 Element::Tet4(tet) => {
                     let [a, b, c, d] = self.node_coords(tet);
                     if signed_volume6(a, b, c, d).abs() <= volume_tolerance {
@@ -320,6 +386,12 @@ impl Mesh {
                 Element::Tet10(tet) => {
                     let coords = self.node_coords(tet);
                     if !valid_tet10_mapping(&coords, volume_tolerance) {
+                        return Err(MeshError::DegenerateElement { element: index });
+                    }
+                }
+                Element::Hex8(hex) => {
+                    let coords = self.node_coords(hex);
+                    if !valid_hex8_mapping(&coords, volume_tolerance) {
                         return Err(MeshError::DegenerateElement { element: index });
                     }
                 }
@@ -469,6 +541,122 @@ fn valid_tri6_mapping(coords: &[[f64; 2]; 6], tolerance: f64) -> bool {
             sign = det.signum();
         } else if det.signum() != sign {
             return false;
+        }
+    }
+    true
+}
+
+/// Derivatives of the four Quad4 shape functions with respect to the reference
+/// square coordinates `(xi, eta)` in `[-1, 1]^2`. Local nodes are
+/// `(-1,-1)`, `(1,-1)`, `(1,1)`, `(-1,1)`.
+pub fn quad4_shape_derivatives(xi: f64, eta: f64) -> ([f64; 4], [f64; 4]) {
+    let du = [
+        -0.25 * (1.0 - eta),
+        0.25 * (1.0 - eta),
+        0.25 * (1.0 + eta),
+        -0.25 * (1.0 + eta),
+    ];
+    let dv = [
+        -0.25 * (1.0 - xi),
+        -0.25 * (1.0 + xi),
+        0.25 * (1.0 + xi),
+        0.25 * (1.0 - xi),
+    ];
+    (du, dv)
+}
+
+/// Check that the isoparametric Quad4 mapping has a valid, consistently
+/// oriented Jacobian at the corners, edge midpoints and center.
+fn valid_quad4_mapping(coords: &[[f64; 2]; 4], tolerance: f64) -> bool {
+    let mut sign = 0.0_f64;
+    for eta in [-1.0, 0.0, 1.0] {
+        for xi in [-1.0, 0.0, 1.0] {
+            let (du, dv) = quad4_shape_derivatives(xi, eta);
+            let mut xu = 0.0;
+            let mut xv = 0.0;
+            let mut yu = 0.0;
+            let mut yv = 0.0;
+            for i in 0..4 {
+                xu += du[i] * coords[i][0];
+                xv += dv[i] * coords[i][0];
+                yu += du[i] * coords[i][1];
+                yv += dv[i] * coords[i][1];
+            }
+            let det = xu * yv - xv * yu;
+            if !det.is_finite() || det.abs() <= tolerance {
+                return false;
+            }
+            if sign == 0.0 {
+                sign = det.signum();
+            } else if det.signum() != sign {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Derivatives of the eight Hex8 shape functions with respect to the reference
+/// cube coordinates `(xi, eta, zeta)`, returned per local node in order
+/// `[dN/dxi, dN/deta, dN/dzeta]`. Local nodes are `(±1, ±1, ±1)` with the
+/// bottom face (`zeta = -1`) first, then the top face.
+pub fn hex8_shape_derivatives([xi, eta, zeta]: [f64; 3]) -> [[f64; 3]; 8] {
+    const SIGNS: [[f64; 3]; 8] = [
+        [-1.0, -1.0, -1.0],
+        [1.0, -1.0, -1.0],
+        [1.0, 1.0, -1.0],
+        [-1.0, 1.0, -1.0],
+        [-1.0, -1.0, 1.0],
+        [1.0, -1.0, 1.0],
+        [1.0, 1.0, 1.0],
+        [-1.0, 1.0, 1.0],
+    ];
+
+    let mut derivatives = [[0.0_f64; 3]; 8];
+    for (i, [sxi, seta, szeta]) in SIGNS.iter().enumerate() {
+        let xi_term = 1.0 + xi * sxi;
+        let eta_term = 1.0 + eta * seta;
+        let zeta_term = 1.0 + zeta * szeta;
+        derivatives[i] = [
+            0.125 * sxi * eta_term * zeta_term,
+            0.125 * seta * xi_term * zeta_term,
+            0.125 * szeta * xi_term * eta_term,
+        ];
+    }
+    derivatives
+}
+
+/// Check that the isoparametric Hex8 mapping has a valid, consistently
+/// oriented Jacobian across the reference cube.
+fn valid_hex8_mapping(coords: &[[f64; 3]; 8], tolerance: f64) -> bool {
+    let mut sign = 0.0_f64;
+    for zeta in [-1.0, 0.0, 1.0] {
+        for eta in [-1.0, 0.0, 1.0] {
+            for xi in [-1.0, 0.0, 1.0] {
+                let derivatives = hex8_shape_derivatives([xi, eta, zeta]);
+                let mut jacobian = [[0.0_f64; 3]; 3];
+                for i in 0..8 {
+                    for row in 0..3 {
+                        for column in 0..3 {
+                            jacobian[row][column] += coords[i][row] * derivatives[i][column];
+                        }
+                    }
+                }
+                let det = jacobian[0][0]
+                    * (jacobian[1][1] * jacobian[2][2] - jacobian[1][2] * jacobian[2][1])
+                    - jacobian[0][1]
+                        * (jacobian[1][0] * jacobian[2][2] - jacobian[1][2] * jacobian[2][0])
+                    + jacobian[0][2]
+                        * (jacobian[1][0] * jacobian[2][1] - jacobian[1][1] * jacobian[2][0]);
+                if !det.is_finite() || det.abs() <= tolerance {
+                    return false;
+                }
+                if sign == 0.0 {
+                    sign = det.signum();
+                } else if det.signum() != sign {
+                    return false;
+                }
+            }
         }
     }
     true

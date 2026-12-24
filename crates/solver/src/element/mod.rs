@@ -1,3 +1,5 @@
+pub mod hex8;
+pub mod quad4;
 pub mod tet10;
 pub mod tet4;
 pub mod tri3;
@@ -10,6 +12,8 @@ use crate::material::{Analysis, Material, Section};
 use crate::mesh::{Element, Mesh};
 use crate::result::StressValue;
 
+pub use hex8::{HEX8_NODE_LOCALS, Hex8BMatrix, Hex8KMatrix, Hex8Kernel};
+pub use quad4::{QUAD4_NODE_LOCALS, Quad4BMatrix, Quad4KMatrix, Quad4Kernel};
 pub use tet4::{Tet4BMatrix, Tet4KMatrix, Tet4Kernel};
 pub use tet10::{TET10_NODE_LOCALS, Tet10BMatrix, Tet10KMatrix, Tet10Kernel};
 pub use tri3::{Tri3BMatrix, Tri3KMatrix, Tri3Kernel};
@@ -23,8 +27,10 @@ pub use tri6::{TRI6_NODE_LOCALS, Tri6BMatrix, Tri6KMatrix, Tri6Kernel};
 pub enum ElementKernel {
     Tri3(Tri3Kernel),
     Tri6(Tri6Kernel),
+    Quad4(Quad4Kernel),
     Tet4(Tet4Kernel),
     Tet10(Tet10Kernel),
+    Hex8(Hex8Kernel),
 }
 
 impl ElementKernel {
@@ -51,6 +57,13 @@ impl ElementKernel {
                 section,
                 analysis,
             )?)),
+            (Element::Quad4(nodes), Analysis::Plane(_)) => Ok(Self::Quad4(Quad4Kernel::new(
+                element_index,
+                mesh.node_coords(&nodes),
+                material,
+                section,
+                analysis,
+            )?)),
             (Element::Tet4(nodes), Analysis::Solid3D) => Ok(Self::Tet4(Tet4Kernel::new(
                 element_index,
                 mesh.node_coords(&nodes),
@@ -58,6 +71,12 @@ impl ElementKernel {
                 analysis,
             )?)),
             (Element::Tet10(nodes), Analysis::Solid3D) => Ok(Self::Tet10(Tet10Kernel::new(
+                element_index,
+                mesh.node_coords(&nodes),
+                material,
+                analysis,
+            )?)),
+            (Element::Hex8(nodes), Analysis::Solid3D) => Ok(Self::Hex8(Hex8Kernel::new(
                 element_index,
                 mesh.node_coords(&nodes),
                 material,
@@ -74,8 +93,10 @@ impl ElementKernel {
         match self {
             Self::Tri3(_) => 3,
             Self::Tri6(_) => 6,
+            Self::Quad4(_) => 4,
             Self::Tet4(_) => 4,
             Self::Tet10(_) => 10,
+            Self::Hex8(_) => 8,
         }
     }
 
@@ -83,8 +104,10 @@ impl ElementKernel {
         match self {
             Self::Tri3(_) => 6,
             Self::Tri6(_) => 12,
+            Self::Quad4(_) => 8,
             Self::Tet4(_) => 12,
             Self::Tet10(_) => 30,
+            Self::Hex8(_) => 24,
         }
     }
 
@@ -106,6 +129,14 @@ impl ElementKernel {
                     k.iter().copied(),
                 ))
             }
+            Self::Quad4(kernel) => {
+                let k = kernel.stiffness()?;
+                Ok(DMatrix::from_iterator(
+                    k.nrows(),
+                    k.ncols(),
+                    k.iter().copied(),
+                ))
+            }
             Self::Tet4(kernel) => {
                 let k = kernel.stiffness();
                 Ok(DMatrix::from_iterator(
@@ -115,6 +146,14 @@ impl ElementKernel {
                 ))
             }
             Self::Tet10(kernel) => {
+                let k = kernel.stiffness()?;
+                Ok(DMatrix::from_iterator(
+                    k.nrows(),
+                    k.ncols(),
+                    k.iter().copied(),
+                ))
+            }
+            Self::Hex8(kernel) => {
                 let k = kernel.stiffness()?;
                 Ok(DMatrix::from_iterator(
                     k.nrows(),
@@ -142,12 +181,20 @@ impl ElementKernel {
                 let ue = SVector::<f64, 12>::from_column_slice(local_displacement);
                 kernel.stress_samples(&ue)
             }
+            Self::Quad4(kernel) => {
+                let ue = SVector::<f64, 8>::from_column_slice(local_displacement);
+                kernel.stress_samples(&ue)
+            }
             Self::Tet4(kernel) => {
                 let ue = SVector::<f64, 12>::from_column_slice(local_displacement);
                 Ok(kernel.stress_samples(&ue))
             }
             Self::Tet10(kernel) => {
                 let ue = SVector::<f64, 30>::from_column_slice(local_displacement);
+                kernel.stress_samples(&ue)
+            }
+            Self::Hex8(kernel) => {
+                let ue = SVector::<f64, 24>::from_column_slice(local_displacement);
                 kernel.stress_samples(&ue)
             }
         }

@@ -209,7 +209,7 @@ impl FemApp {
                 ui.small("平面应变按单位厚度计算，截面厚度被忽略。");
             }
         } else {
-            ui.small("三维实体分析（Tet4）：每个节点 3 个自由度，截面厚度不参与计算。");
+            ui.small("三维实体分析（Tet4/Tet10/Hex8）：每个节点 3 个自由度，截面厚度不参与计算。");
         }
 
         ui.separator();

@@ -315,3 +315,104 @@ fn mixed_linear_and_quadratic_tetra_interface_is_rejected() {
         MeshError::NonConformingEdge { element: 1 }
     );
 }
+
+fn quad_mesh() -> Mesh {
+    Mesh {
+        nodes: vec![
+            node(0.0, 0.0),
+            node(1.0, 0.0),
+            node(1.0, 1.0),
+            node(0.0, 1.0),
+        ],
+        elements: vec![Element::Quad4([NodeId(0), NodeId(1), NodeId(2), NodeId(3)])],
+    }
+}
+
+#[test]
+fn quad4_validation_accepts_clockwise_and_rejects_bow_tie() {
+    let mesh = quad_mesh();
+    mesh.validate().unwrap();
+    assert_eq!(mesh.dimension(), Some(2));
+    assert_eq!(mesh.elements[0].edges().len(), 4);
+
+    let reversed = Mesh {
+        nodes: mesh.nodes.clone(),
+        elements: vec![Element::Quad4([NodeId(0), NodeId(3), NodeId(2), NodeId(1)])],
+    };
+    reversed.validate().unwrap();
+
+    let mut bow_tie = mesh.clone();
+    bow_tie.nodes[2].position = [0.0, 1.0, 0.0];
+    bow_tie.nodes[3].position = [1.0, 1.0, 0.0];
+    assert_eq!(
+        bow_tie.validate().unwrap_err(),
+        MeshError::DegenerateElement { element: 0 }
+    );
+}
+
+fn hex_mesh() -> Mesh {
+    let positions = [
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 1.0],
+        [1.0, 1.0, 1.0],
+        [0.0, 1.0, 1.0],
+    ];
+    Mesh {
+        nodes: positions.map(|position| Node { position }).to_vec(),
+        elements: vec![Element::Hex8([
+            NodeId(0),
+            NodeId(1),
+            NodeId(2),
+            NodeId(3),
+            NodeId(4),
+            NodeId(5),
+            NodeId(6),
+            NodeId(7),
+        ])],
+    }
+}
+
+#[test]
+fn hex8_validation_accepts_reversed_orientation_and_rejects_collapse() {
+    let mesh = hex_mesh();
+    mesh.validate().unwrap();
+    assert_eq!(mesh.dimension(), Some(3));
+    assert_eq!(mesh.elements[0].edges().len(), 12);
+
+    let reversed = Mesh {
+        nodes: mesh.nodes.clone(),
+        elements: vec![Element::Hex8([
+            NodeId(0),
+            NodeId(3),
+            NodeId(2),
+            NodeId(1),
+            NodeId(4),
+            NodeId(7),
+            NodeId(6),
+            NodeId(5),
+        ])],
+    };
+    reversed.validate().unwrap();
+
+    let mut collapsed = mesh;
+    collapsed.nodes[6].position = [1.0, 1.0, 0.0];
+    assert_eq!(
+        collapsed.validate().unwrap_err(),
+        MeshError::DegenerateElement { element: 0 }
+    );
+}
+
+#[test]
+fn quad4_and_tet4_mixed_dimension_is_rejected() {
+    let mut mesh = quad_mesh();
+    mesh.elements
+        .push(Element::Tet4([NodeId(0), NodeId(1), NodeId(2), NodeId(3)]));
+    assert_eq!(
+        mesh.validate().unwrap_err(),
+        MeshError::MixedDimensions { element: 1 }
+    );
+}

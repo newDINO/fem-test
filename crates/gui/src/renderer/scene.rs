@@ -1,12 +1,13 @@
 //! CPU-side construction of viewport geometry: fills, lines, stress colors
-//! and surface extraction for 2D triangles and 3D tetrahedra.
+//! and surface extraction for 2D triangles/quadrilaterals and 3D
+//! tetrahedra/hexahedra.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use bytemuck::{Pod, Zeroable};
 use fem_solver::{
-    BoundaryConditions, DofMap, Element, Mesh, NodeId, SolveResult, TET_EDGES, TET_FACES,
-    signed_volume6,
+    BoundaryConditions, DofMap, Element, HEX_FACES, Mesh, NodeId, SolveResult, TET_EDGES,
+    TET_FACES, hex8_shape_derivatives, signed_volume6,
 };
 
 use crate::camera::ViewBasis;
@@ -128,14 +129,34 @@ fn shaded(color: [f32; 4], p0: [f64; 3], p1: [f64; 3], p2: [f64; 3], eye: [f64; 
 
 #[derive(Clone, Copy)]
 struct SurfaceFace {
-    /// Corners in slots 0..3; for quadratic faces slots 3..6 are the midside
-    /// nodes on edges `(0-1, 1-2, 2-0)` respectively.
+    /// Corners in slots 0..3 (triangles use 0..2); for quadratic triangle
+    /// faces slots 3..6 are the midside nodes on edges `(0-1, 1-2, 2-0)`.
     nodes: [NodeId; 6],
     /// Corresponding element-local node indices, used to look up nodal stress
-    /// samples for quadratic faces.
+    /// samples for quadratic and hexahedral faces.
     local_nodes: [usize; 6],
+    /// Number of corner vertices: 3 for triangles, 4 for quadrilateral faces.
+    vertex_count: usize,
     quadratic: bool,
+    /// Number of stress samples that correspond to element nodes.
+    sample_count: usize,
     element_index: usize,
+}
+
+fn hex8_positive_orientation(coords: &[[f64; 3]; 8]) -> bool {
+    let derivatives = hex8_shape_derivatives([0.0; 3]);
+    let mut jacobian = [[0.0_f64; 3]; 3];
+    for i in 0..8 {
+        for row in 0..3 {
+            for column in 0..3 {
+                jacobian[row][column] += coords[i][row] * derivatives[i][column];
+            }
+        }
+    }
+    let det = jacobian[0][0] * (jacobian[1][1] * jacobian[2][2] - jacobian[1][2] * jacobian[2][1])
+        - jacobian[0][1] * (jacobian[1][0] * jacobian[2][2] - jacobian[1][2] * jacobian[2][0])
+        + jacobian[0][2] * (jacobian[1][0] * jacobian[2][1] - jacobian[1][1] * jacobian[2][0]);
+    det >= 0.0
 }
 
 fn edge_midside_local_index(a: usize, b: usize) -> Option<usize> {
@@ -145,55 +166,117 @@ fn edge_midside_local_index(a: usize, b: usize) -> Option<usize> {
         .map(|edge_index| 4 + edge_index)
 }
 
-/// Boundary triangular faces of a tetrahedral mesh (Tet4 or Tet10), with the
-/// owning element index. Faces are oriented outward using the signed tet
-/// volume and deduplicated by their corner nodes.
+/// Boundary faces of a solid mesh (Tet4/Tet10 triangles and Hex8
+/// quadrilaterals), with the owning element index. Faces are oriented outward
+/// using the signed element Jacobian and deduplicated by their corner nodes.
 fn boundary_surface_faces(mesh: &Mesh) -> Vec<SurfaceFace> {
-    let mut faces: BTreeMap<[u32; 3], (usize, SurfaceFace)> = BTreeMap::new();
+    let mut faces: BTreeMap<Vec<u32>, (usize, SurfaceFace)> = BTreeMap::new();
 
     for (element_index, element) in mesh.elements.iter().enumerate() {
-        let (corner_nodes, quadratic, nodes10) = match *element {
-            Element::Tet4(tet) => (tet, false, None),
-            Element::Tet10(tet) => ([tet[0], tet[1], tet[2], tet[3]], true, Some(tet)),
-            _ => continue,
-        };
-        let coords = corner_nodes.map(|id| mesh.node_position(id));
-        let positive = signed_volume6(coords[0], coords[1], coords[2], coords[3]) >= 0.0;
-
-        for template in TET_FACES {
-            let mut corner_indices = template;
-            if !positive {
-                corner_indices.swap(1, 2);
-            }
-            let [a, b, c] = corner_indices;
-            let corners = [corner_nodes[a], corner_nodes[b], corner_nodes[c]];
-            let mut face = SurfaceFace {
-                nodes: [
-                    corners[0], corners[1], corners[2], corners[0], corners[0], corners[0],
-                ],
-                local_nodes: [a, b, c, a, a, a],
-                quadratic,
-                element_index,
-            };
-            if quadratic {
-                let Some(tet10) = nodes10 else {
-                    continue;
-                };
-                for (slot, (first, second)) in [(3, (a, b)), (4, (b, c)), (5, (c, a))] {
-                    let Some(local) = edge_midside_local_index(first, second) else {
-                        continue;
+        match *element {
+            Element::Tet4(tet) => {
+                let corner_nodes = tet;
+                let coords = corner_nodes.map(|id| mesh.node_position(id));
+                let positive = signed_volume6(coords[0], coords[1], coords[2], coords[3]) >= 0.0;
+                for template in TET_FACES {
+                    let mut corner_indices = template;
+                    if !positive {
+                        corner_indices.swap(1, 2);
+                    }
+                    let [a, b, c] = corner_indices;
+                    let corners = [corner_nodes[a], corner_nodes[b], corner_nodes[c]];
+                    let face = SurfaceFace {
+                        nodes: [
+                            corners[0], corners[1], corners[2], corners[0], corners[0], corners[0],
+                        ],
+                        local_nodes: [a, b, c, a, a, a],
+                        vertex_count: 3,
+                        quadratic: false,
+                        sample_count: 1,
+                        element_index,
                     };
-                    face.nodes[slot] = tet10[local];
-                    face.local_nodes[slot] = local;
+                    let mut key = vec![corners[0].0, corners[1].0, corners[2].0];
+                    key.sort_unstable();
+                    if let Some(entry) = faces.get_mut(&key) {
+                        entry.0 += 1;
+                    } else {
+                        faces.insert(key, (1, face));
+                    }
                 }
             }
-            let mut key = [corners[0].0, corners[1].0, corners[2].0];
-            key.sort_unstable();
-            if let Some(entry) = faces.get_mut(&key) {
-                entry.0 += 1;
-            } else {
-                faces.insert(key, (1, face));
+            Element::Tet10(tet) => {
+                let corner_nodes = [tet[0], tet[1], tet[2], tet[3]];
+                let coords = corner_nodes.map(|id| mesh.node_position(id));
+                let positive = signed_volume6(coords[0], coords[1], coords[2], coords[3]) >= 0.0;
+                for template in TET_FACES {
+                    let mut corner_indices = template;
+                    if !positive {
+                        corner_indices.swap(1, 2);
+                    }
+                    let [a, b, c] = corner_indices;
+                    let corners = [corner_nodes[a], corner_nodes[b], corner_nodes[c]];
+                    let mut face = SurfaceFace {
+                        nodes: [
+                            corners[0], corners[1], corners[2], corners[0], corners[0], corners[0],
+                        ],
+                        local_nodes: [a, b, c, a, a, a],
+                        vertex_count: 3,
+                        quadratic: true,
+                        sample_count: 10,
+                        element_index,
+                    };
+                    for (slot, (first, second)) in [(3, (a, b)), (4, (b, c)), (5, (c, a))] {
+                        let Some(local) = edge_midside_local_index(first, second) else {
+                            continue;
+                        };
+                        face.nodes[slot] = tet[local];
+                        face.local_nodes[slot] = local;
+                    }
+                    let mut key = vec![corners[0].0, corners[1].0, corners[2].0];
+                    key.sort_unstable();
+                    if let Some(entry) = faces.get_mut(&key) {
+                        entry.0 += 1;
+                    } else {
+                        faces.insert(key, (1, face));
+                    }
+                }
             }
+            Element::Hex8(hex) => {
+                let coords = hex.map(|id| mesh.node_position(id));
+                let positive = hex8_positive_orientation(&coords);
+                for template in HEX_FACES {
+                    let mut corner_indices = template;
+                    if !positive {
+                        corner_indices.swap(1, 3);
+                    }
+                    let corners = corner_indices.map(|local| hex[local]);
+                    let face = SurfaceFace {
+                        nodes: [
+                            corners[0], corners[1], corners[2], corners[3], corners[0], corners[0],
+                        ],
+                        local_nodes: [
+                            corner_indices[0],
+                            corner_indices[1],
+                            corner_indices[2],
+                            corner_indices[3],
+                            corner_indices[0],
+                            corner_indices[0],
+                        ],
+                        vertex_count: 4,
+                        quadratic: false,
+                        sample_count: 8,
+                        element_index,
+                    };
+                    let mut key = corners.iter().map(|node| node.0).collect::<Vec<_>>();
+                    key.sort_unstable();
+                    if let Some(entry) = faces.get_mut(&key) {
+                        entry.0 += 1;
+                    } else {
+                        faces.insert(key, (1, face));
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -347,7 +430,36 @@ pub fn build_render_data(
                     );
                 }
             }
-            Element::Tet4(_) | Element::Tet10(_) => {}
+            Element::Quad4(nodes) => {
+                let sample_color = |local_index: usize| -> [f32; 4] {
+                    match samples {
+                        Some(samples) if samples.len() == 4 => {
+                            color_for_vm(samples[local_index].von_mises)
+                        }
+                        Some(samples) if !samples.is_empty() => color_for_vm(samples[0].von_mises),
+                        _ => default_color,
+                    }
+                };
+                let p = [
+                    position(nodes[0]),
+                    position(nodes[1]),
+                    position(nodes[2]),
+                    position(nodes[3]),
+                ];
+                for sub in [[0, 1, 2], [0, 2, 3]] {
+                    push_triangle(
+                        &mut triangles,
+                        p[sub[0]],
+                        p[sub[1]],
+                        p[sub[2]],
+                        sample_color(sub[0]),
+                        sample_color(sub[1]),
+                        sample_color(sub[2]),
+                        view,
+                    );
+                }
+            }
+            Element::Tet4(_) | Element::Tet10(_) | Element::Hex8(_) => {}
         }
     }
 
@@ -407,6 +519,59 @@ pub fn build_render_data(
                     view,
                 );
             }
+        } else if face.vertex_count == 4 {
+            let sample_color = |local_index: usize| -> [f32; 4] {
+                match samples {
+                    Some(samples)
+                        if face.sample_count > 1 && samples.len() == face.sample_count =>
+                    {
+                        color_for_vm(samples[local_index].von_mises)
+                    }
+                    Some(samples) if !samples.is_empty() => color_for_vm(samples[0].von_mises),
+                    _ => default_color,
+                }
+            };
+            let p = [
+                position(face.nodes[0]),
+                position(face.nodes[1]),
+                position(face.nodes[2]),
+                position(face.nodes[3]),
+            ];
+            for sub in [[0, 1, 2], [0, 2, 3]] {
+                let colors = [
+                    shaded(
+                        sample_color(face.local_nodes[sub[0]]),
+                        p[sub[0]],
+                        p[sub[1]],
+                        p[sub[2]],
+                        view.eye,
+                    ),
+                    shaded(
+                        sample_color(face.local_nodes[sub[1]]),
+                        p[sub[0]],
+                        p[sub[1]],
+                        p[sub[2]],
+                        view.eye,
+                    ),
+                    shaded(
+                        sample_color(face.local_nodes[sub[2]]),
+                        p[sub[0]],
+                        p[sub[1]],
+                        p[sub[2]],
+                        view.eye,
+                    ),
+                ];
+                push_triangle(
+                    &mut triangles,
+                    p[sub[0]],
+                    p[sub[1]],
+                    p[sub[2]],
+                    colors[0],
+                    colors[1],
+                    colors[2],
+                    view,
+                );
+            }
         } else {
             let color = samples
                 .and_then(|samples| samples.first())
@@ -445,8 +610,8 @@ pub fn build_render_data(
                         insert(face.nodes[a], face.nodes[b]);
                     }
                 } else {
-                    for i in 0..3 {
-                        insert(face.nodes[i], face.nodes[(i + 1) % 3]);
+                    for i in 0..face.vertex_count {
+                        insert(face.nodes[i], face.nodes[(i + 1) % face.vertex_count]);
                     }
                 }
             }
@@ -624,5 +789,40 @@ mod tests {
         );
         assert_eq!(boundary_surface_faces(&quadratic).len(), 12);
         assert_eq!(quadratic_data.fill.len(), 12 * 4 * 3);
+    }
+
+    #[test]
+    fn hex8_box_renders_six_boundary_quads_and_edges() {
+        let mesh = fem_meshgen::structured_box_hex8(1, 1, 1, [1.0, 1.0, 1.0]);
+        let view = crate::camera::Camera::orbital().basis();
+        let data = build_render_data(
+            Some(&mesh),
+            None,
+            &BoundaryConditions::default(),
+            &BTreeSet::new(),
+            RenderOptions::default(),
+            &view,
+        );
+        assert_eq!(boundary_surface_faces(&mesh).len(), 6);
+        // Each of the six quadrilateral faces is split into two triangles.
+        assert_eq!(data.fill.len(), 12 * 3);
+        assert!(!data.lines.is_empty());
+    }
+
+    #[test]
+    fn quad4_2d_mesh_renders_two_triangles_and_edges() {
+        let mesh = fem_meshgen::unit_quad4();
+        let view = crate::camera::Camera::orbital().basis();
+        let data = build_render_data(
+            Some(&mesh),
+            None,
+            &BoundaryConditions::default(),
+            &BTreeSet::new(),
+            RenderOptions::default(),
+            &view,
+        );
+        assert_eq!(data.fill.len(), 2 * 3);
+        // Four unique edges plus two marker lines per node in 2D.
+        assert_eq!(data.lines.len(), 4 * 2 + mesh.nodes.len() * 2 * 2);
     }
 }

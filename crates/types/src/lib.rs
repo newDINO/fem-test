@@ -18,7 +18,8 @@ pub mod format;
 
 pub use material::{IsotropicMaterial, Material, MaterialId};
 pub use mesh::{
-    Bounds3, ElemId, Element, ElementKind, Mesh, MeshError, Node, NodeId, TET_EDGES, TET_FACES,
+    Bounds3, ElemId, Element, ElementKind, HEX_EDGES, HEX_FACES, Mesh, MeshError, Node, NodeId,
+    QUAD_EDGES, TET_EDGES, TET_FACES, hex8_shape_derivatives, quad4_shape_derivatives,
     signed_area2, signed_volume6, tet10_shape_derivatives,
 };
 pub use model::{Analysis, Model, PlaneModel};

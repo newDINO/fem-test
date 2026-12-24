@@ -1,10 +1,162 @@
 //! Small procedural mesh generators that only depend on `fem-types`.
 //!
-//! The first generator is a structured box meshed into linear tetrahedra.
-//! It gives the project a self-contained 3D example without an external
-//! volume mesher or surface remeshing pipeline.
+//! Generators cover structured 2D quadrilateral grids and 3D boxes meshed
+//! into either linear tetrahedra or linear hexahedra. They give the project
+//! self-contained examples without an external mesher.
 
 use fem_types::{Element, Mesh, Node, NodeId, signed_volume6};
+
+/// Generate a structured rectangle `[0, width] x [0, height]` with
+/// `nx * ny` bilinear quadrilateral (Quad4) cells.
+pub fn structured_rect_quad4(nx: usize, ny: usize, width: f64, height: f64) -> Mesh {
+    if nx == 0 || ny == 0 {
+        return Mesh::default();
+    }
+
+    let mut nodes = Vec::with_capacity((nx + 1) * (ny + 1));
+    for j in 0..=ny {
+        for i in 0..=nx {
+            nodes.push(Node {
+                position: [
+                    width * i as f64 / nx as f64,
+                    height * j as f64 / ny as f64,
+                    0.0,
+                ],
+            });
+        }
+    }
+
+    let node = |i: usize, j: usize| -> NodeId { NodeId((j * (nx + 1) + i) as u32) };
+
+    let mut elements = Vec::with_capacity(nx * ny);
+    for j in 0..ny {
+        for i in 0..nx {
+            elements.push(Element::Quad4([
+                node(i, j),
+                node(i + 1, j),
+                node(i + 1, j + 1),
+                node(i, j + 1),
+            ]));
+        }
+    }
+
+    Mesh { nodes, elements }
+}
+
+/// Alias for [`structured_rect_quad4`].
+pub fn structured_rectangle_quad4(nx: usize, ny: usize, width: f64, height: f64) -> Mesh {
+    structured_rect_quad4(nx, ny, width, height)
+}
+
+/// A single unit quadrilateral spanning `[0, 1] x [0, 1]`.
+pub fn unit_quad4() -> Mesh {
+    Mesh {
+        nodes: vec![
+            Node {
+                position: [0.0, 0.0, 0.0],
+            },
+            Node {
+                position: [1.0, 0.0, 0.0],
+            },
+            Node {
+                position: [1.0, 1.0, 0.0],
+            },
+            Node {
+                position: [0.0, 1.0, 0.0],
+            },
+        ],
+        elements: vec![Element::Quad4([NodeId(0), NodeId(1), NodeId(2), NodeId(3)])],
+    }
+}
+
+/// Generate a structured box `[0, size[0]] x [0, size[1]] x [0, size[2]]`
+/// with `nx * ny * nz` linear hexahedral (Hex8) cells.
+pub fn structured_box_hex8(nx: usize, ny: usize, nz: usize, size: [f64; 3]) -> Mesh {
+    if nx == 0 || ny == 0 || nz == 0 {
+        return Mesh::default();
+    }
+
+    let mut nodes = Vec::with_capacity((nx + 1) * (ny + 1) * (nz + 1));
+    for k in 0..=nz {
+        for j in 0..=ny {
+            for i in 0..=nx {
+                nodes.push(Node {
+                    position: [
+                        size[0] * i as f64 / nx as f64,
+                        size[1] * j as f64 / ny as f64,
+                        size[2] * k as f64 / nz as f64,
+                    ],
+                });
+            }
+        }
+    }
+
+    let node = |i: usize, j: usize, k: usize| -> NodeId {
+        NodeId(((k * (ny + 1) + j) * (nx + 1) + i) as u32)
+    };
+
+    let mut elements = Vec::with_capacity(nx * ny * nz);
+    for k in 0..nz {
+        for j in 0..ny {
+            for i in 0..nx {
+                elements.push(Element::Hex8([
+                    node(i, j, k),
+                    node(i + 1, j, k),
+                    node(i + 1, j + 1, k),
+                    node(i, j + 1, k),
+                    node(i, j, k + 1),
+                    node(i + 1, j, k + 1),
+                    node(i + 1, j + 1, k + 1),
+                    node(i, j + 1, k + 1),
+                ]));
+            }
+        }
+    }
+
+    Mesh { nodes, elements }
+}
+
+/// A single unit cube meshed as one Hex8 element.
+pub fn unit_hex8() -> Mesh {
+    Mesh {
+        nodes: vec![
+            Node {
+                position: [0.0, 0.0, 0.0],
+            },
+            Node {
+                position: [1.0, 0.0, 0.0],
+            },
+            Node {
+                position: [1.0, 1.0, 0.0],
+            },
+            Node {
+                position: [0.0, 1.0, 0.0],
+            },
+            Node {
+                position: [0.0, 0.0, 1.0],
+            },
+            Node {
+                position: [1.0, 0.0, 1.0],
+            },
+            Node {
+                position: [1.0, 1.0, 1.0],
+            },
+            Node {
+                position: [0.0, 1.0, 1.0],
+            },
+        ],
+        elements: vec![Element::Hex8([
+            NodeId(0),
+            NodeId(1),
+            NodeId(2),
+            NodeId(3),
+            NodeId(4),
+            NodeId(5),
+            NodeId(6),
+            NodeId(7),
+        ])],
+    }
+}
 
 /// Generate a structured box `[0, size[0]] x [0, size[1]] x [0, size[2]]`
 /// with `nx * ny * nz` hexahedral cells, each split into six Kuhn tetrahedra.
@@ -127,5 +279,22 @@ mod tests {
     fn empty_cell_count_produces_an_empty_mesh() {
         assert!(structured_box_tet4(0, 1, 1, [1.0; 3]).nodes.is_empty());
         assert!(structured_box_tet4(1, 1, 0, [1.0; 3]).elements.is_empty());
+        assert!(structured_rect_quad4(0, 1, 1.0, 1.0).nodes.is_empty());
+        assert!(structured_box_hex8(1, 1, 0, [1.0; 3]).elements.is_empty());
+    }
+
+    #[test]
+    fn structured_quad4_and_hex8_grids_are_conforming() {
+        let quads = structured_rect_quad4(3, 2, 3.0, 2.0);
+        quads.validate().unwrap();
+        assert_eq!(quads.nodes.len(), 4 * 3);
+        assert_eq!(quads.elements.len(), 6);
+        assert_eq!(quads.count_kind(fem_types::ElementKind::Quad4), 6);
+
+        let hexes = structured_box_hex8(3, 2, 2, [3.0, 2.0, 2.0]);
+        hexes.validate().unwrap();
+        assert_eq!(hexes.nodes.len(), 4 * 3 * 3);
+        assert_eq!(hexes.elements.len(), 3 * 2 * 2);
+        assert_eq!(hexes.count_kind(fem_types::ElementKind::Hex8), 12);
     }
 }

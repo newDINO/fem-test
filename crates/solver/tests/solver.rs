@@ -776,3 +776,229 @@ fn tet10_box_cantilever_solves_and_balances_reactions() {
         .sum();
     assert!((total_y - 10.0).abs() < 1e-6);
 }
+
+#[test]
+fn quad4_uniform_strain_patch_test_matches_isotropic_constitutive_matrix() {
+    let model = uniform(fem_meshgen::unit_quad4(), Material::isotropic(1000.0, 0.25));
+    let strain = [0.01, -0.005, 0.003];
+    let mut bc = BoundaryConditions::default();
+    for (index, node) in model.mesh.nodes.iter().enumerate() {
+        let x = node.position[0];
+        let y = node.position[1];
+        let ux = strain[0] * x + 0.5 * strain[2] * y;
+        let uy = 0.5 * strain[2] * x + strain[1] * y;
+        bc.set_prescribed(fem_solver::DofId(index as u32 * 2), ux);
+        bc.set_prescribed(fem_solver::DofId(index as u32 * 2 + 1), uy);
+    }
+
+    let result = solve(&model, &bc).unwrap();
+    assert_eq!(result.stresses[0].samples.len(), 4);
+    let d = model.materials[0].d_matrix_plane(model.analysis.plane_model().unwrap());
+    let expected = d * nalgebra::Vector3::from_column_slice(&strain);
+    for sample in &result.stresses[0].samples {
+        let actual = [sample.stress[0], sample.stress[1], sample.stress[3]];
+        for component in 0..3 {
+            assert!((actual[component] - expected[component]).abs() < 1e-9);
+        }
+    }
+}
+
+#[test]
+fn quad4_bilinear_displacement_recovers_varying_stress() {
+    let model = uniform(fem_meshgen::unit_quad4(), Material::isotropic(1000.0, 0.25));
+    let mut bc = BoundaryConditions::default();
+    for (index, node) in model.mesh.nodes.iter().enumerate() {
+        let x = node.position[0];
+        let y = node.position[1];
+        // u_x = 0.01 * x * y is represented exactly by the bilinear element.
+        bc.set_prescribed(fem_solver::DofId(index as u32 * 2), 0.01 * x * y);
+        bc.set_prescribed(fem_solver::DofId(index as u32 * 2 + 1), 0.0);
+    }
+
+    let result = solve(&model, &bc).unwrap();
+    assert_eq!(result.stresses[0].samples.len(), 4);
+    let d = model.materials[0].d_matrix_plane(model.analysis.plane_model().unwrap());
+    for sample in &result.stresses[0].samples {
+        // On [0,1]^2 physical x = (xi + 1) / 2 and y = (eta + 1) / 2.
+        let x = 0.5 * (sample.local[0] + 1.0);
+        let y = 0.5 * (sample.local[1] + 1.0);
+        let expected = d * nalgebra::Vector3::new(0.01 * y, 0.0, 0.01 * x);
+        let actual = [sample.stress[0], sample.stress[1], sample.stress[3]];
+        for component in 0..3 {
+            assert!(
+                (actual[component] - expected[component]).abs() < 1e-9,
+                "local {:?} component {component}: got {}, expected {}",
+                sample.local,
+                actual[component],
+                expected[component]
+            );
+        }
+    }
+}
+
+#[test]
+fn structured_quad4_cantilever_solves_and_balances_reactions() {
+    let mesh = fem_meshgen::structured_rect_quad4(8, 2, 10.0, 2.0);
+    let model = uniform(mesh, Material::isotropic(1000.0, 0.3));
+    let mut bc = BoundaryConditions::default();
+    let mut right = Vec::new();
+    for (index, node) in model.mesh.nodes.iter().enumerate() {
+        let id = NodeId(index as u32);
+        if node.position[0].abs() < 1e-12 {
+            bc.set_prescribed(fem_solver::DofId(id.0 * 2), 0.0);
+            bc.set_prescribed(fem_solver::DofId(id.0 * 2 + 1), 0.0);
+        } else if (node.position[0] - 10.0).abs() < 1e-12 {
+            right.push(id);
+        }
+    }
+    for &node in &right {
+        bc.set_force(
+            fem_solver::DofId(node.0 * 2 + 1),
+            -10.0 / right.len() as f64,
+        );
+    }
+
+    let result = solve(&model, &bc).unwrap();
+    assert!(result.max_displacement > 0.0);
+    assert!(result.max_residual < 1e-8);
+    for stress in &result.stresses {
+        assert_eq!(stress.samples.len(), 4);
+    }
+    let total_y: f64 = (0..model.mesh.nodes.len())
+        .map(|i| result.reactions[i * 2 + 1])
+        .sum();
+    assert!((total_y - 10.0).abs() < 1e-8);
+}
+
+#[test]
+fn quad4_rejects_analysis_mismatch() {
+    let model = Model::uniform(
+        fem_meshgen::unit_quad4(),
+        Analysis::Solid3D,
+        Material::default(),
+    );
+    assert!(matches!(
+        solve(&model, &BoundaryConditions::default()).unwrap_err(),
+        fem_solver::FemError::AnalysisMismatch(_)
+    ));
+}
+
+#[test]
+fn hex8_uniform_strain_patch_test_matches_isotropic_constitutive_matrix() {
+    let model = tet4_model(fem_meshgen::unit_hex8(), Material::isotropic(1000.0, 0.25));
+    let strain = [0.01, -0.005, 0.002, 0.003, -0.001, 0.004];
+    let mut bc = BoundaryConditions::default();
+    let dofs = fem_solver::DofMap::from_analysis(model.mesh.nodes.len(), model.analysis);
+    for (index, node) in model.mesh.nodes.iter().enumerate() {
+        let p = node.position;
+        let ux = strain[0] * p[0] + 0.5 * strain[3] * p[1] + 0.5 * strain[5] * p[2];
+        let uy = 0.5 * strain[3] * p[0] + strain[1] * p[1] + 0.5 * strain[4] * p[2];
+        let uz = 0.5 * strain[5] * p[0] + 0.5 * strain[4] * p[1] + strain[2] * p[2];
+        let id = NodeId(index as u32);
+        bc.set_prescribed(dofs.dof(id, 0), ux);
+        bc.set_prescribed(dofs.dof(id, 1), uy);
+        bc.set_prescribed(dofs.dof(id, 2), uz);
+    }
+
+    let result = solve(&model, &bc).unwrap();
+    assert_eq!(result.stresses[0].samples.len(), 8);
+    let d = model.materials[0].d_matrix_solid().unwrap();
+    let expected = d * nalgebra::Vector6::from_column_slice(&strain);
+    for sample in &result.stresses[0].samples {
+        for component in 0..6 {
+            assert!(
+                (sample.stress[component] - expected[component]).abs() < 1e-8,
+                "local {:?} component {component}: got {}, expected {}",
+                sample.local,
+                sample.stress[component],
+                expected[component]
+            );
+        }
+    }
+}
+
+#[test]
+fn hex8_rigid_body_modes_have_zero_stress_and_symmetric_stiffness() {
+    let model = tet4_model(fem_meshgen::unit_hex8(), Material::isotropic(1000.0, 0.25));
+    let kernel = fem_solver::element::Hex8Kernel::new(
+        0,
+        model
+            .mesh
+            .element_coords(&model.mesh.elements[0])
+            .try_into()
+            .unwrap(),
+        &model.materials[0],
+        Analysis::Solid3D,
+    )
+    .unwrap();
+    let k = kernel.stiffness().unwrap();
+    for row in 0..24 {
+        for col in 0..24 {
+            assert!((k[(row, col)] - k[(col, row)]).abs() < 1e-10);
+        }
+    }
+
+    let mut bc = BoundaryConditions::default();
+    let dofs = fem_solver::DofMap::from_analysis(model.mesh.nodes.len(), model.analysis);
+    for (index, node) in model.mesh.nodes.iter().enumerate() {
+        let id = NodeId(index as u32);
+        let p = node.position;
+        // Rigid rotation about z plus translation.
+        bc.set_prescribed(dofs.dof(id, 0), 1.0 - p[1]);
+        bc.set_prescribed(dofs.dof(id, 1), 2.0 + p[0]);
+        bc.set_prescribed(dofs.dof(id, 2), -3.0);
+    }
+    let result = solve(&model, &bc).unwrap();
+    assert!(result.max_von_mises() < 1e-9);
+}
+
+#[test]
+fn structured_hex8_box_solves_cantilever_and_balances_reactions() {
+    let mesh = fem_meshgen::structured_box_hex8(4, 2, 1, [4.0, 2.0, 1.0]);
+    let model = tet4_model(mesh, Material::isotropic(1000.0, 0.3));
+    let dofs = fem_solver::DofMap::from_analysis(model.mesh.nodes.len(), model.analysis);
+    let mut bc = BoundaryConditions::default();
+    let mut loaded = 0;
+    for (index, node) in model.mesh.nodes.iter().enumerate() {
+        let id = NodeId(index as u32);
+        if node.position[0].abs() < 1e-12 {
+            for component in 0..3 {
+                bc.set_prescribed(dofs.dof(id, component), 0.0);
+            }
+        }
+        if (node.position[0] - 4.0).abs() < 1e-12 && (node.position[2] - 1.0).abs() < 1e-12 {
+            loaded += 1;
+        }
+    }
+    for (index, node) in model.mesh.nodes.iter().enumerate() {
+        if (node.position[0] - 4.0).abs() < 1e-12 && (node.position[2] - 1.0).abs() < 1e-12 {
+            let id = NodeId(index as u32);
+            bc.set_force(dofs.dof(id, 1), -10.0 / loaded as f64);
+        }
+    }
+
+    let result = solve(&model, &bc).unwrap();
+    assert_eq!(result.dofs_per_node, 3);
+    assert!(result.max_displacement > 0.0);
+    assert!(result.max_residual < 1e-7);
+    for stress in &result.stresses {
+        assert_eq!(stress.samples.len(), 8);
+    }
+    let total_y: f64 = (0..model.mesh.nodes.len())
+        .map(|i| result.reactions[i * 3 + 1])
+        .sum();
+    assert!((total_y - 10.0).abs() < 1e-7);
+}
+
+#[test]
+fn hex8_rejects_analysis_mismatch() {
+    let model = Model::uniform(
+        fem_meshgen::unit_hex8(),
+        PlaneModel::PlaneStress,
+        Material::default(),
+    );
+    assert!(matches!(
+        solve(&model, &BoundaryConditions::default()).unwrap_err(),
+        fem_solver::FemError::AnalysisMismatch(_)
+    ));
+}
